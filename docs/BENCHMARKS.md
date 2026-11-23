@@ -1,8 +1,8 @@
 # Sundial Engine — Benchmark Report
 
-**Dataset:** Arusha Technical College (ATC) Master Timetable Benchmark
+**Dataset:** Arusha Technical College (ATC) Master Timetable Benchmark (Semantic Tags + Zones)
 **Engine Architecture:** Pure-Python CSP Backtracking Solver (Phase 3) + O(1) Delta Simulated Annealing Optimiser (Phase 4)
-**Measurement Date:** 22 November 2026
+**Measurement Date:** 23 November 2026
 
 ---
 
@@ -31,29 +31,31 @@ Every number below was freshly measured against the current `src/csp/` engine wi
 
 | Metric | Ground Truth (Hand-Built) | Phase 3 (CSP) | Phase 4 (CSP + SA) |
 | :--- | ---: | ---: | ---: |
-| **Runtime** | Manual (weeks) | **916.2 ms** | **1,362.2 ms** *(916.2 ms CSP + 446.0 ms SA)* |
+| **Runtime** | Manual (weeks) | **1,005.6 ms** | **1,785.7 ms** *(1,005.6 ms CSP + 780.0 ms SA)* |
 | **Backtracks** | — | **0** | **0** |
 | **Hard-constraint violations** | 5 *(unary)* | **0** | **0** |
-| **Soft-objective penalty** | — | 37,877.5 | **22,287.5** (**-41.2%**) |
+| **Illegal room-tag placements** | — | **0** *(100% tag compliance)* | **0** *(100% tag compliance)* |
+| **Soft-objective penalty** | — | 49,727.5 | **24,007.5** (**-51.7%**) |
 | **Saturday-free cohorts** | 86 / 121 (71.1%) | **111 / 121 (91.7%)** | **108 / 121 (89.3%)** |
-| **Saturday total sessions** | 35 | **17** | **17** |
-| **Saturday Theory sessions** | 16 | 17 | **2** |
-| **Evening twilight sessions** | 34 | **22** | **22** |
-| **Tier-1 venue affinity** | 100.0% | **100.0%** | **99.8%** *(Tier 1A exact: 84.9%)* |
+| **Saturday total sessions** | 35 | **17** | **19** |
+| **Saturday Theory sessions** | 16 | 17 | **1** |
+| **Evening twilight sessions** | 34 | **22** | **24** |
+| **Tier-1 venue affinity** | 100.0% | **100.0%** | **99.9%** *(Tier 1A exact: 82.2%)* |
 
 ### Mode B — ATC Full Master Dataset (`1,299` sessions)
 
 | Metric | Ground Truth (Hand-Built) | Phase 3 (CSP) | Phase 4 (CSP + SA) |
 | :--- | ---: | ---: | ---: |
-| **Runtime** | Manual (weeks) | **1,064.5 ms** | **1,515.8 ms** *(1,064.5 ms CSP + 451.3 ms SA)* |
+| **Runtime** | Manual (weeks) | **1,053.4 ms** | **1,673.6 ms** *(1,053.4 ms CSP + 620.2 ms SA)* |
 | **Backtracks** | — | **0** | **0** |
 | **Hard-constraint violations** | **224** *(71 lec, 71 coh, 77 ven, 5 unary)* | **0** | **0** |
-| **Soft-objective penalty** | — | 45,143.8 | **31,862.5** (**-29.4%**) |
-| **Saturday-free cohorts** | 86 / 121 (71.1%) | **107 / 121 (88.4%)** | **100 / 121 (82.6%)** |
-| **Saturday total sessions** | 40 | **39** | 40 |
+| **Illegal room-tag placements** | — | **0** *(100% tag compliance)* | **0** *(100% tag compliance)* |
+| **Soft-objective penalty** | — | 71,840.0 | **43,221.2** (**-39.8%**) |
+| **Saturday-free cohorts** | 86 / 121 (71.1%) | **104 / 121 (86.0%)** | **101 / 121 (83.5%)** |
+| **Saturday total sessions** | 40 | **39** | 41 |
 | **Saturday Theory sessions** | 17 | 23 | **9** |
-| **Evening twilight sessions** | 35 | **24** | 25 |
-| **Tier-1 venue affinity** | 100.0% | **99.9%** | **99.8%** *(Tier 1A exact: 82.5%)* |
+| **Evening twilight sessions** | 35 | **24** | 26 |
+| **Tier-1 venue affinity** | 100.0% | **99.8%** | **99.0%** *(Tier 1A exact: 78.5%)* |
 
 ---
 
@@ -74,6 +76,7 @@ Measured on the live FastAPI backend (`src/api/`) with ReportLab A4 Landscape re
 All invariants are enforced continuously by the automated test suite (`python3 -m unittest discover -s tests -v`):
 
 1. **Zero backtracks & zero hard clashes** on both ATC Mode A (`1,233` sessions) and Mode B (`1,299` sessions).
-2. **Exact O(1) delta scoring parity** between incremental Simulated Annealing updates and full soft-objective re-evaluation.
-3. **Hard session pinning** preserved identically across both Phase 3 CSP placement and Phase 4 Simulated Annealing optimisation.
-4. **Pure Python standard library core** — `src/csp/` has zero third-party dependencies.
+2. **Zero illegal room-tag placements** (`lecture`, `computer-lab`, `lab`, `workshop`, `studio`, `field`) and zero back-to-back same-module venue hopping.
+3. **Exact O(1) delta scoring parity** between incremental Simulated Annealing updates and full soft-objective re-evaluation (including `prefer_home_zone` and `spread_module_across_days`).
+4. **Hard session pinning** preserved identically across both Phase 3 CSP placement and Phase 4 Simulated Annealing optimisation.
+5. **Pure Python standard library core** — `src/csp/` has zero third-party dependencies.

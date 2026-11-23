@@ -8,14 +8,18 @@ import {
   CheckCircle2,
   Download,
   FileSpreadsheet,
+  GraduationCap,
   ShieldCheck,
+  Trash2,
   Upload,
   Users,
 } from "lucide-react";
 import {
+  clearCohorts,
   downloadTemplate,
   getOnboardingStatus,
   runPreflightValidation,
+  uploadCohorts,
   uploadEntityFile,
   type OnboardingEntityKey,
   type OnboardingStatusResponse,
@@ -32,13 +36,15 @@ interface EntityCardConfig {
   title: string;
   description: string;
   icon: React.ReactNode;
+  optional?: boolean;
 }
 
 const ENTITY_CARDS: EntityCardConfig[] = [
   {
     key: "venues",
     title: "Venues",
-    description: "Lecture halls, labs, workshops, capacities, and categories.",
+    description:
+      "Rooms, labs, and workshops with semicolon-separated tags (e.g. lecture, computer-lab) and optional campus zone.",
     icon: <Building2 size={18} strokeWidth={1.6} />,
   },
   {
@@ -51,8 +57,16 @@ const ENTITY_CARDS: EntityCardConfig[] = [
     key: "sessions",
     title: "Sessions / Course Allocations",
     description:
-      "Upload weekly hours (hours_per_week) and Sundial automatically splits them into balanced blocks using your period duration.",
+      "Upload weekly hours (hours_per_week) with optional required_tag (auto-derived from session_type if left blank).",
     icon: <CalendarClock size={18} strokeWidth={1.6} />,
+  },
+  {
+    key: "cohorts",
+    title: "Cohorts (Optional)",
+    description:
+      "Only needed if you want to enforce seat capacity or multi-campus/college zones.",
+    icon: <GraduationCap size={18} strokeWidth={1.6} />,
+    optional: true,
   },
 ];
 
@@ -62,7 +76,7 @@ interface CardFeedback {
   warnings?: string[];
 }
 
-function formatTimestamp(iso?: string): string {
+function formatTimestamp(iso?: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
@@ -89,6 +103,7 @@ export const DataOnboarding: React.FC<DataOnboardingProps> = ({
     venues: false,
     lecturers: false,
     sessions: false,
+    cohorts: false,
   });
   const [downloading, setDownloading] = useState<
     Record<OnboardingEntityKey, boolean>
@@ -96,7 +111,9 @@ export const DataOnboarding: React.FC<DataOnboardingProps> = ({
     venues: false,
     lecturers: false,
     sessions: false,
+    cohorts: false,
   });
+  const [clearingCohorts, setClearingCohorts] = useState(false);
   const [dragOver, setDragOver] = useState<OnboardingEntityKey | null>(null);
   const [cardFeedback, setCardFeedback] = useState<
     Partial<Record<OnboardingEntityKey, CardFeedback>>
@@ -114,6 +131,7 @@ export const DataOnboarding: React.FC<DataOnboardingProps> = ({
     venues: null,
     lecturers: null,
     sessions: null,
+    cohorts: null,
   });
 
   const loadStatus = async () => {
@@ -165,7 +183,10 @@ export const DataOnboarding: React.FC<DataOnboardingProps> = ({
     });
 
     try {
-      const res = await uploadEntityFile(entity, file);
+      const res =
+        entity === "cohorts"
+          ? await uploadCohorts(file)
+          : await uploadEntityFile(entity, file);
       let message = `Loaded ${res.rows_loaded.toLocaleString()} ${entity} from ${file.name}.`;
       if (
         entity === "sessions" &&
@@ -202,6 +223,33 @@ export const DataOnboarding: React.FC<DataOnboardingProps> = ({
       setUploading((prev) => ({ ...prev, [entity]: false }));
       const inputEl = fileInputs.current[entity];
       if (inputEl) inputEl.value = "";
+    }
+  };
+
+  const handleClearCohorts = async () => {
+    setClearingCohorts(true);
+    try {
+      await clearCohorts();
+      setCardFeedback((prev) => ({
+        ...prev,
+        cohorts: {
+          type: "clear",
+          message: "Cleared cohort metadata. Capacity and zone checks reverted to optional.",
+        },
+      }));
+      await loadStatus();
+      onDataChanged?.();
+    } catch (err) {
+      setCardFeedback((prev) => ({
+        ...prev,
+        cohorts: {
+          type: "clash",
+          message:
+            err instanceof Error ? err.message : "Could not clear cohorts.",
+        },
+      }));
+    } finally {
+      setClearingCohorts(false);
     }
   };
 
@@ -250,7 +298,7 @@ export const DataOnboarding: React.FC<DataOnboardingProps> = ({
         </div>
 
         {affinityInfo && (
-          <div className="affinity-status-badge" title={affinityInfo.filename}>
+          <div className="affinity-status-badge" title={affinityInfo.filename ?? undefined}>
             <FileSpreadsheet size={14} />
             <span>
               Venue affinity:{" "}
@@ -289,10 +337,18 @@ export const DataOnboarding: React.FC<DataOnboardingProps> = ({
                 </div>
                 <span
                   className={`source-badge ${
-                    isPreloaded ? "source-atc" : "source-custom"
+                    card.optional && (!info || info.row_count === 0)
+                      ? "source-optional"
+                      : isPreloaded
+                        ? "source-atc"
+                        : "source-custom"
                   }`}
                 >
-                  {isPreloaded ? "Preloaded ATC" : "Custom Upload"}
+                  {card.optional && (!info || info.row_count === 0)
+                    ? "Optional"
+                    : isPreloaded
+                      ? "Preloaded ATC"
+                      : "Custom Upload"}
                 </span>
               </div>
 
@@ -392,6 +448,20 @@ export const DataOnboarding: React.FC<DataOnboardingProps> = ({
                       : `Download ${card.key} CSV template`}
                   </span>
                 </button>
+                {card.key === "cohorts" && info && info.row_count > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-full"
+                    style={{ marginTop: 6 }}
+                    disabled={clearingCohorts}
+                    onClick={handleClearCohorts}
+                  >
+                    <Trash2 size={14} />
+                    <span>
+                      {clearingCohorts ? "Clearing..." : "Clear cohorts"}
+                    </span>
+                  </button>
+                )}
               </div>
 
               {feedback && (

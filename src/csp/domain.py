@@ -105,34 +105,130 @@ def get_valid_time_slots(
     return slots
 
 
+def compute_session_required_capacity(
+    session: Dict[str, Any],
+    cohorts_meta: Dict[str, Dict[str, Any]] | None = None,
+) -> int:
+    """
+    Computes total required student seat capacity across all cohorts in `session`.
+    Returns 0 if cohorts_meta is empty or no cohort in the session has a student_count.
+    """
+    if not cohorts_meta:
+        return 0
+    total = 0
+    for c in session.get("targetCohorts", []):
+        meta = cohorts_meta.get(c)
+        if isinstance(meta, dict):
+            sc = meta.get("student_count")
+            if isinstance(sc, (int, float)) and sc > 0:
+                total += int(sc)
+    return total
+
+
+def get_venue_tags(venue: Dict[str, Any]) -> List[str]:
+    """Returns normalized lowercase tag list for `venue`, or [] if untagged (legacy)."""
+    raw = venue.get("tags")
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return [str(t).strip().lower() for t in raw if str(t).strip()]
+    return [t.strip().lower() for t in str(raw).replace(",", ";").split(";") if t.strip()]
+
+
+def get_session_required_tag(
+    session: Dict[str, Any],
+    schema: Dict[str, Any] | None = None,
+) -> str | None:
+    """Returns normalized lowercase required_tag if present on `session`, else None."""
+    raw = session.get("requiredTag", session.get("required_tag"))
+    if raw is not None and str(raw).strip():
+        return str(raw).strip().lower()
+    return None
+
+
+def _find_preferred_venue_id(
+    session: Dict[str, Any],
+    venues: List[Dict[str, Any]],
+) -> int | str | None:
+    pref = session.get("preferredVenue", session.get("preferred_venue"))
+    if pref is None or str(pref).strip() == "":
+        return None
+    pref_str = str(pref).strip()
+    pref_lower = pref_str.lower()
+    for v in venues:
+        vid = v.get("venueId")
+        if str(vid) == pref_str or str(v.get("name", "")).strip().lower() == pref_lower:
+            return vid
+    return None
+
+
 def get_compatible_venues(
     required_category: str,
     venues: List[Dict[str, Any]],
     schema: Dict[str, Any],
-    include_fallbacks: bool | None = None
+    include_fallbacks: bool | None = None,
+    session: Dict[str, Any] | None = None,
+    cohorts_meta: Dict[str, Dict[str, Any]] | None = None,
 ) -> List[int | str]:
     """
-    Returns venueIds matching the session's requiredVenueCategory.
-    Uses primary categories plus optional fallback categories from institution_schema.json.
+    Returns venueIds matching the session's venue eligibility rules:
+      1. Hard Tag Filter (when session carries `requiredTag` and venues carry `tags`)
+         or legacy `compatibility_map` category filter.
+      2. Optional Hard Capacity Filter (when `venue_rules.enforce_capacity` is True).
+      3. `preferred_venue` Override: always includes an explicitly specified preferred_venue
+         if it exists in `venues`.
     """
-    venue_rules = schema["venue_rules"]
+    venue_rules = schema.get("venue_rules", {})
     if include_fallbacks is None:
         include_fallbacks = venue_rules.get("allow_fallback_venues_in_initial_domain", True)
 
-    compat_entry = venue_rules["compatibility_map"].get(required_category, {
-        "primary": [required_category],
-        "fallback": []
-    })
+    req_tag = get_session_required_tag(session, schema) if session is not None else None
+    has_tagged_venues = any(bool(get_venue_tags(v)) for v in venues)
+    use_tag_filter = bool(req_tag and has_tagged_venues)
 
-    allowed_categories = set(compat_entry["primary"])
-    if include_fallbacks:
-        allowed_categories.update(compat_entry.get("fallback", []))
+    enforce_capacity = bool(venue_rules.get("enforce_capacity", False))
+    tolerance = float(venue_rules.get("capacity_overflow_tolerance", 0.05))
+    req_cap = (
+        compute_session_required_capacity(session, cohorts_meta)
+        if (enforce_capacity and session is not None)
+        else 0
+    )
+
+    if not use_tag_filter:
+        compat_map = venue_rules.get("compatibility_map", {})
+        compat_entry = compat_map.get(required_category, {
+            "primary": [required_category],
+            "fallback": []
+        })
+        allowed_categories = set(compat_entry["primary"])
+        if include_fallbacks:
+            allowed_categories.update(compat_entry.get("fallback", []))
+    else:
+        allowed_categories = set()
 
     matched_venue_ids: List[int | str] = []
     for v in venues:
-        v_cat = v.get("category", "").strip()
-        if v_cat in allowed_categories:
-            matched_venue_ids.append(v["venueId"])
+        if use_tag_filter:
+            if req_tag not in get_venue_tags(v):
+                continue
+        else:
+            v_cat = v.get("category", "").strip()
+            if v_cat not in allowed_categories:
+                continue
+
+        if enforce_capacity and req_cap > 0:
+            v_cap = v.get("capacity")
+            if isinstance(v_cap, (int, float)) and v_cap > 0:
+                if float(v_cap) * (1.0 + tolerance) < float(req_cap):
+                    continue
+
+        matched_venue_ids.append(v["venueId"])
+
+    # Registrar preferred_venue override: always include if it exists in venues
+    if session is not None:
+        pref_vid = _find_preferred_venue_id(session, venues)
+        if pref_vid is not None and pref_vid not in matched_venue_ids:
+            matched_venue_ids.insert(0, pref_vid)
 
     return matched_venue_ids
 
@@ -143,12 +239,11 @@ def build_domains(
     schema: Dict[str, Any],
     include_fallback_venues: bool = False,
     affinity_config: Dict[str, Any] | None = None,
+    cohorts_meta: Dict[str, Dict[str, Any]] | None = None,
 ) -> Dict[str, List[Tuple[str, int, int | str]]]:
     """
     Constructs the Unary-Filtered Domain D_i = [(day, start_period, venue_id), ...]
     for every session x_i in X.
-    When `affinity_config` is provided, applies hard sub-pool pruning for specialized
-    categories and orders compatible venues by [Tier 1A -> Tier 1B -> Tier 1C -> Tier 2].
     """
     from src.csp.affinity import resolve_session_venues_and_tiers
 
@@ -168,13 +263,16 @@ def build_domains(
                 schema=schema,
                 affinity_config=affinity_config,
                 include_fallbacks=include_fallback_venues,
+                cohorts_meta=cohorts_meta,
             )
         else:
             compat_venues = get_compatible_venues(
                 required_category=s["requiredVenueCategory"],
                 venues=venues,
                 schema=schema,
-                include_fallbacks=include_fallback_venues
+                include_fallbacks=include_fallback_venues,
+                session=s,
+                cohorts_meta=cohorts_meta,
             )
 
         # Cartesian product of valid (day, start_period) x valid venue_id

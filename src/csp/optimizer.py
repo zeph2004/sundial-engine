@@ -206,6 +206,7 @@ class SoftConstraintEngine:
         "balance_weekly_workload",
         "prefer_exact_module_venue",
         "spread_module_across_days",
+        "prefer_home_zone",
     )
 
     def __init__(
@@ -216,10 +217,12 @@ class SoftConstraintEngine:
         venue_tier_label: Optional[Dict[str, Dict[int | str, str]]] = None,
         affinity_config: Optional[Dict[str, Any]] = None,
         include_fallback_venues: bool = False,
+        cohorts_meta: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> None:
         self.sessions = sessions
         self.venues = venues
         self.schema = schema
+        self.cohorts_meta = cohorts_meta or {}
         self.session_by_id: Dict[str, Dict[str, Any]] = {s["sessionId"]: s for s in sessions}
 
         grid = schema["calendar_grid"]
@@ -300,6 +303,24 @@ class SoftConstraintEngine:
         self.spread_adjacent_extra: float = float(
             c_spread["params"].get("adjacent_extra_penalty", 2.0)
         )
+
+        c_zone = self.rule_configs["prefer_home_zone"]
+        self.w_home_zone: float = c_zone["weight"] if c_zone["enabled"] else 0.0
+        self.venue_zone_lower: Dict[int | str, str] = {
+            v["venueId"]: str(v.get("zone", "") or "").strip().lower()
+            for v in venues
+        }
+        self.session_home_zones: Dict[str, Set[str]] = {}
+        for s in sessions:
+            sid = s["sessionId"]
+            hz: Set[str] = set()
+            for c in s.get("targetCohorts", []):
+                meta = self.cohorts_meta.get(c)
+                if isinstance(meta, dict):
+                    z = str(meta.get("home_zone", "") or "").strip().lower()
+                    if z:
+                        hz.add(z)
+            self.session_home_zones[sid] = hz
 
         # Precompute (cohort, moduleCode_upper, sessionType_lower) group keys per session
         self.session_mod_groups: Dict[str, Tuple[Tuple[str, str, str], ...]] = {}
@@ -721,6 +742,13 @@ class SoftConstraintEngine:
             if raw_vpen > 0.0:
                 cost += self.w_venue_tier * raw_vpen * float(dur)
 
+        if self.w_home_zone > 0.0:
+            hz = self.session_home_zones.get(sid)
+            if hz:
+                vz = self.venue_zone_lower.get(vid, "")
+                if vz and vz not in hz:
+                    cost += self.w_home_zone
+
         if self.custom_session_rules:
             day_str = self.active_days[day_idx]
             s_dict = self.session_by_id[sid]
@@ -811,6 +839,14 @@ class SoftConstraintEngine:
             if raw_vpen > 0.0:
                 raw_by_rule["prefer_exact_module_venue"] += raw_vpen * float(dur)
                 counts_by_rule["prefer_exact_module_venue"] += 1
+
+            # 9. prefer_home_zone
+            hz = self.session_home_zones.get(sid)
+            if hz:
+                vz = self.venue_zone_lower.get(vid, "")
+                if vz and vz not in hz:
+                    raw_by_rule["prefer_home_zone"] += 1.0
+                    counts_by_rule["prefer_home_zone"] += 1
 
             # Custom session rules
             for cname, (w, enabled, fn) in self.custom_session_rules.items():
@@ -916,6 +952,7 @@ class SimulatedAnnealingOptimizer:
         venue_tier_label: Dict[str, Dict[int | str, str]],
         affinity_config: Optional[Dict[str, Any]] = None,
         pinned_session_ids: Optional[Set[str]] = None,
+        cohorts_meta: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> None:
         self.sessions = sessions
         self.venues = venues
@@ -923,6 +960,17 @@ class SimulatedAnnealingOptimizer:
         self.compatible_venues = compatible_venues
         self.venue_tier_label = venue_tier_label
         self.pinned_session_ids: Set[str] = set(pinned_session_ids or ())
+        self.cohorts_meta = cohorts_meta or {}
+        self.forbid_adjacent_zone_switch: bool = bool(
+            schema.get("venue_rules", {}).get("forbid_adjacent_zone_switch", False)
+        )
+        self.break_slots: Set[int] = set(
+            schema.get("calendar_grid", {}).get("breaks_after_periods", [])
+        )
+        self.venue_zone: Dict[int | str, str] = {
+            v["venueId"]: str(v.get("zone", "") or "").strip().lower()
+            for v in venues
+        }
         self.pinned_snapshot: Dict[str, Tuple[str, int, int | str]] = {
             sid: initial_assignments[sid]
             for sid in self.pinned_session_ids
@@ -935,6 +983,7 @@ class SimulatedAnnealingOptimizer:
             schema=schema,
             venue_tier_label=venue_tier_label,
             affinity_config=affinity_config,
+            cohorts_meta=self.cohorts_meta,
         )
 
         self.active_days = self.engine.active_days
@@ -992,6 +1041,8 @@ class SimulatedAnnealingOptimizer:
                 wk_encoded = []
                 for d_str, sp in raw_slots:
                     d_idx = self.day_to_idx[d_str]
+                    if (d_idx, sp, dur) not in self.global_mask_lut:
+                        continue
                     g_mask = self.global_mask_lut[(d_idx, sp, dur)]
                     l_mask = self.local_mask_lut[(sp, dur)]
                     item = (d_idx, sp, g_mask, l_mask)
@@ -1132,6 +1183,26 @@ class SimulatedAnnealingOptimizer:
                         self.same_module_peers[sid_a].append(sid_b)
                         self.same_module_peers[sid_b].append(sid_a)
 
+        # Optional hard zone-switch peers (any session sharing a cohort or lecturer)
+        self.zone_peers: Dict[str, List[str]] = {sid: [] for sid in self.all_sids}
+        if self.forbid_adjacent_zone_switch:
+            by_person: Dict[Tuple[str, str], List[str]] = defaultdict(list)
+            for s in sessions:
+                sid = s["sessionId"]
+                for c in s.get("targetCohorts", []):
+                    by_person[("C", c)].append(sid)
+                for l in s.get("lecturers", []):
+                    by_person[("L", l)].append(sid)
+            peer_sets: Dict[str, Set[str]] = {sid: set() for sid in self.all_sids}
+            for sids_list in by_person.values():
+                if len(sids_list) < 2:
+                    continue
+                for a in sids_list:
+                    for b in sids_list:
+                        if a != b:
+                            peer_sets[a].add(b)
+            self.zone_peers = {sid: list(ps) for sid, ps in peer_sets.items()}
+
         # Incremental state for spread_module_across_days: (gkey, d_idx) -> list of (sid, start_p, dur)
         self.group_day_items: Dict[Tuple[Tuple[str, str, str], int], List[Tuple[str, int, int]]] = defaultdict(list)
         self.group_day_cost_cache: Dict[Tuple[Tuple[str, str, str], int], float] = defaultdict(float)
@@ -1186,14 +1257,52 @@ class SimulatedAnnealingOptimizer:
                         forced_vid = p_vid
                     elif forced_vid != p_vid:
                         return None
+
+        required_zone: Optional[str] = None
+        if self.forbid_adjacent_zone_switch:
+            for nb in self.zone_peers[sid]:
+                if nb == ignore_sid:
+                    continue
+                nb_d, nb_sp, nb_vid, _, _ = self.state[nb]
+                if nb_d != d_idx:
+                    continue
+                nb_zone = self.venue_zone.get(nb_vid, "")
+                if not nb_zone:
+                    continue
+                nb_dur = self.var_duration[nb]
+                adj_after = end_excl == nb_sp and (end_excl - 1) not in self.break_slots
+                adj_before = nb_sp + nb_dur == start_p and (nb_sp + nb_dur - 1) not in self.break_slots
+                if adj_after or adj_before:
+                    if required_zone is None:
+                        required_zone = nb_zone
+                    elif required_zone != nb_zone:
+                        return None
+
         if forced_vid is not None:
             if (
                 forced_vid in self.compatible_venues[sid]
                 and (self.venue_busy_108[forced_vid] & g_mask) == 0
+                and (
+                    required_zone is None
+                    or not self.venue_zone.get(forced_vid, "")
+                    or self.venue_zone.get(forced_vid, "") == required_zone
+                )
             ):
                 return forced_vid
             return None
-        return self._find_best_free_venue(sid, g_mask)
+
+        if required_zone is None:
+            return self._find_best_free_venue(sid, g_mask)
+
+        v_busy = self.venue_busy_108
+        for vid in self.compatible_venues[sid]:
+            if (v_busy[vid] & g_mask) != 0:
+                continue
+            vz = self.venue_zone.get(vid, "")
+            if vz and vz != required_zone:
+                continue
+            return vid
+        return None
 
     def _export_current_assignments(self) -> Dict[str, Tuple[str, int, int | str]]:
         days = self.active_days
@@ -1240,14 +1349,14 @@ class SimulatedAnnealingOptimizer:
         upgrades = 0
         for sid in self.movable_sids:
             d_idx, start_p, old_vid, g_mask, l_mask = self.state[sid]
-            old_raw = self.engine.session_venue_raw_penalty[sid].get(old_vid, 0.0)
-            if old_raw <= 0.0:
+            old_pen = self._venue_unary_penalty(sid, old_vid)
+            if old_pen <= 0.0:
                 continue
             self.venue_busy_108[old_vid] &= ~g_mask
             best_vid = self._find_best_free_venue_no_hop(sid, d_idx, start_p, g_mask)
             if best_vid is not None and best_vid != old_vid:
-                new_raw = self.engine.session_venue_raw_penalty[sid].get(best_vid, 0.0)
-                if new_raw < old_raw:
+                new_pen = self._venue_unary_penalty(sid, best_vid)
+                if new_pen < old_pen:
                     self.venue_busy_108[best_vid] |= g_mask
                     new_sc = self.engine.session_placement_cost(sid, d_idx, start_p, best_vid, l_mask)
                     self.current_objective += new_sc - self.session_cost_cache[sid]
@@ -1258,18 +1367,40 @@ class SimulatedAnnealingOptimizer:
             self.venue_busy_108[old_vid] |= g_mask
         return upgrades
 
+    def _venue_unary_penalty(self, sid: str, vid: int | str) -> float:
+        pen = self.engine.w_venue_tier * self.engine.session_venue_raw_penalty[sid].get(vid, 0.0) * float(self.var_duration[sid])
+        if self.engine.w_home_zone > 0.0:
+            hz = self.engine.session_home_zones.get(sid)
+            if hz:
+                vz = self.engine.venue_zone_lower.get(vid, "")
+                if vz and vz not in hz:
+                    pen += self.engine.w_home_zone
+        return pen
+
     def _find_best_free_venue(self, sid: str, g_mask: int) -> Optional[int | str]:
         """
-        Returns the highest-affinity compatible venue for `sid` that is completely free
-        during `g_mask` (`(venue_busy_108[vid] & g_mask) == 0`).
-        Since `compatible_venues[sid]` is already sorted `[Tier 1A -> Tier 1B -> Tier 1C -> Tier 2]`,
-        the first free venue in `compatible_venues[sid]` is guaranteed to minimize the venue tier penalty!
+        Returns the lowest-penalty compatible venue for `sid` (considering both
+        venue affinity tier and cohort home zone) that is completely free during `g_mask`.
         """
         v_busy = self.venue_busy_108
+        if self.engine.w_home_zone <= 0.0 or not self.engine.session_home_zones.get(sid):
+            for vid in self.compatible_venues[sid]:
+                if (v_busy[vid] & g_mask) == 0:
+                    return vid
+            return None
+
+        best_vid: Optional[int | str] = None
+        best_pen: float = float("inf")
         for vid in self.compatible_venues[sid]:
-            if (v_busy[vid] & g_mask) == 0:
-                return vid
-        return None
+            if (v_busy[vid] & g_mask) != 0:
+                continue
+            pen = self._venue_unary_penalty(sid, vid)
+            if pen < best_pen:
+                best_pen = pen
+                best_vid = vid
+                if pen == 0.0:
+                    break
+        return best_vid
 
     def _try_single_session_move(
         self,
@@ -1290,8 +1421,8 @@ class SimulatedAnnealingOptimizer:
         new_d_idx, new_start_p, new_g_mask, new_l_mask = target_slot
 
         if new_d_idx == old_d_idx and new_start_p == old_start_p:
-            # Same time slot: check if a strictly better Tier 1A venue is now free
-            if self.engine.session_venue_raw_penalty[sid].get(old_vid, 0.0) == 0.0:
+            # Same time slot: check if a strictly better affinity or home-zone venue is now free
+            if self._venue_unary_penalty(sid, old_vid) <= 0.0:
                 return False, 0.0
             new_vid = self._find_best_free_venue_no_hop(sid, new_d_idx, new_start_p, new_g_mask)
             if new_vid is None or new_vid == old_vid:
@@ -1579,6 +1710,14 @@ class SimulatedAnnealingOptimizer:
                     and new_vida != new_vidb
                 ):
                     feasible = False
+                elif self.forbid_adjacent_zone_switch and da == db and sid_b in self.zone_peers[sid_a]:
+                    za = self.venue_zone.get(new_vida, "")
+                    zb = self.venue_zone.get(new_vidb, "")
+                    if za and zb and za != zb:
+                        adj_ab = spb + self.var_duration[sid_a] == spa and (spb + self.var_duration[sid_a] - 1) not in self.break_slots
+                        adj_ba = spa + self.var_duration[sid_b] == spb and (spa + self.var_duration[sid_b] - 1) not in self.break_slots
+                        if adj_ab or adj_ba:
+                            feasible = False
 
         if not feasible or new_vida is None or new_vidb is None:
             # Restore original masks

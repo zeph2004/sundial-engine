@@ -69,6 +69,11 @@ export const SOFT_CONSTRAINT_META: Record<string, ConstraintMeta> = {
     description:
       "Penalises scheduling multiple sessions of the same module on the same day.",
   },
+  prefer_home_zone: {
+    title: "Prefer Home Campus / Zone",
+    description:
+      "Prefer venues located in the cohort's home campus or college zone.",
+  },
 };
 
 export function formatRuleTitle(key: string): string {

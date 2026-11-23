@@ -12,7 +12,14 @@ if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from src.csp.affinity import generate_venue_affinity_config
-from src.csp.domain import build_domains, load_json, run_preflight_checks
+from src.csp.domain import (
+    build_domains,
+    compute_session_required_capacity,
+    get_session_required_tag,
+    get_venue_tags,
+    load_json,
+    run_preflight_checks,
+)
 from src.csp.optimizer import SimulatedAnnealingOptimizer
 from src.csp.solver import TimetableCSPSolver, verify_solution
 
@@ -79,8 +86,33 @@ def validate_schema_config(schema_cfg: Any) -> List[str]:
         errors.append("Missing or invalid 'venue_rules' object.")
     else:
         cmap = v_rules.get("compatibility_map")
-        if not isinstance(cmap, dict) or len(cmap) == 0:
+        if cmap is not None and (not isinstance(cmap, dict) or len(cmap) == 0):
             errors.append("'venue_rules.compatibility_map' must be a non-empty object.")
+        if "enforce_capacity" in v_rules and not isinstance(v_rules["enforce_capacity"], bool):
+            errors.append("'venue_rules.enforce_capacity' must be a boolean.")
+        if "capacity_overflow_tolerance" in v_rules:
+            tol = v_rules["capacity_overflow_tolerance"]
+            if (
+                isinstance(tol, bool)
+                or not isinstance(tol, (int, float))
+                or not (0.0 <= float(tol) <= 0.5)
+            ):
+                errors.append(
+                    "'venue_rules.capacity_overflow_tolerance' must be a float between 0.0 and 0.5."
+                )
+        if "forbid_adjacent_zone_switch" in v_rules and not isinstance(
+            v_rules["forbid_adjacent_zone_switch"], bool
+        ):
+            errors.append("'venue_rules.forbid_adjacent_zone_switch' must be a boolean.")
+        if "default_tag_by_session_type" in v_rules:
+            dtags = v_rules["default_tag_by_session_type"]
+            if not isinstance(dtags, dict) or not all(
+                isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
+                for k, v in dtags.items()
+            ):
+                errors.append(
+                    "'venue_rules.default_tag_by_session_type' must be an object mapping non-empty strings to non-empty strings."
+                )
 
     # 4. soft_constraints
     sc = schema_cfg.get("soft_constraints")
@@ -302,6 +334,13 @@ class AppStateManager:
                 "updated_at": now_iso,
                 "source": "preloaded_atc",
             },
+            "cohorts": {
+                "filename": None,
+                "row_count": 0,
+                "updated_at": None,
+                "source": "optional_empty",
+                "optional": True,
+            },
         }
 
         state_obj: Dict[str, Any] = {
@@ -315,6 +354,7 @@ class AppStateManager:
             "venue_affinity": affinity_config,
             "venues": venues,
             "lecturers": lecturers,
+            "cohorts": {},
             "sessions": primary_sessions,
             "teaching_periods": csp_raw.get("metadata", {}).get("teachingPeriods", []),
             "onboarding_sources": onboarding_sources,
@@ -398,13 +438,34 @@ class AppStateManager:
             }
             dirty = True
         schema = self.state.get("schema")
-        if isinstance(schema, dict) and "session_chunking" not in schema:
+        if isinstance(schema, dict):
             default_schema_path = self.root / "configs" / "institution_schema.json"
-            if default_schema_path.exists():
-                default_schema = load_json(default_schema_path)
-                if "session_chunking" in default_schema:
-                    schema["session_chunking"] = deepcopy(default_schema["session_chunking"])
+            default_schema = load_json(default_schema_path) if default_schema_path.exists() else {}
+            if "session_chunking" not in schema and "session_chunking" in default_schema:
+                schema["session_chunking"] = deepcopy(default_schema["session_chunking"])
+                dirty = True
+            v_rules = schema.setdefault("venue_rules", {})
+            for k, val in default_schema.get("venue_rules", {}).items():
+                if k not in v_rules:
+                    v_rules[k] = deepcopy(val)
                     dirty = True
+            sc = schema.setdefault("soft_constraints", {})
+            if "prefer_home_zone" not in sc and "prefer_home_zone" in default_schema.get("soft_constraints", {}):
+                sc["prefer_home_zone"] = deepcopy(default_schema["soft_constraints"]["prefer_home_zone"])
+                dirty = True
+        if "cohorts" not in self.state:
+            self.state["cohorts"] = {}
+            dirty = True
+        sources = self.state.setdefault("onboarding_sources", {})
+        if "cohorts" not in sources:
+            sources["cohorts"] = {
+                "filename": None,
+                "row_count": len(self.state.get("cohorts") or {}),
+                "updated_at": None,
+                "source": "optional_empty",
+                "optional": True,
+            }
+            dirty = True
         if dirty:
             self.save()
 
@@ -539,6 +600,41 @@ class AppStateManager:
             self.save()
             return deepcopy(sources[entity])
 
+    def update_cohorts_data(
+        self,
+        cohorts_map: Dict[str, Dict[str, Any]],
+        filename: str,
+    ) -> Dict[str, Any]:
+        """Stores optional cohort metadata (student_count, home_zone) independently."""
+        with self._lock:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            self.state["cohorts"] = cohorts_map
+            sources = self.state.setdefault("onboarding_sources", {})
+            sources["cohorts"] = {
+                "filename": filename,
+                "row_count": len(cohorts_map),
+                "updated_at": now_iso,
+                "source": "custom_upload",
+                "optional": True,
+            }
+            self.save()
+            return deepcopy(sources["cohorts"])
+
+    def clear_cohorts_data(self) -> Dict[str, Any]:
+        """Clears uploaded cohort metadata to revert to capacity-free / zone-free mode."""
+        with self._lock:
+            self.state["cohorts"] = {}
+            sources = self.state.setdefault("onboarding_sources", {})
+            sources["cohorts"] = {
+                "filename": None,
+                "row_count": 0,
+                "updated_at": None,
+                "source": "optional_empty",
+                "optional": True,
+            }
+            self.save()
+            return deepcopy(sources["cohorts"])
+
     def _normalize_pin_entry(
         self,
         session_id: str,
@@ -652,6 +748,7 @@ class AppStateManager:
             sessions = self.state.get("sessions", [])
             venues = self.state.get("venues", [])
             lecturers = self.state.get("lecturers", [])
+            cohorts_meta = self.state.get("cohorts") or {}
             schema = schema_override if schema_override is not None else self.state.get("schema", {})
             affinity_config = self.state.get("venue_affinity")
 
@@ -885,6 +982,115 @@ class AppStateManager:
                         ),
                     }
                 )
+
+            # Sprint 7 Diagnostic 1: Tag Supply vs. Demand (when sessions carry requiredTag and venues carry tags)
+            has_tagged_venues = any(bool(get_venue_tags(v)) for v in venues)
+            if has_tagged_venues:
+                ft_stream_p = preflight["stream_periods"]["full_time"]
+                eve_stream_p = preflight["stream_periods"]["evening"]
+                tag_demand: Dict[Tuple[str, bool], int] = {}
+                for s in sessions:
+                    rtag = get_session_required_tag(s, schema)
+                    if not rtag:
+                        continue
+                    key = (rtag, bool(s.get("isEveningStream", False)))
+                    tag_demand[key] = tag_demand.get(key, 0) + int(s.get("durationPeriods", 1))
+
+                for (rtag, is_eve), demand_p in sorted(tag_demand.items()):
+                    matching_v = [v for v in venues if rtag in get_venue_tags(v)]
+                    stream_lbl = "evening" if is_eve else "full_time"
+                    if not matching_v:
+                        errors.append(
+                            {
+                                "entity": "venues",
+                                "row": None,
+                                "id": rtag,
+                                "code": "MISSING_TAG_VENUE",
+                                "message": (
+                                    f"No venue carries required tag '{rtag}' "
+                                    f"({demand_p}p demanded in {stream_lbl} stream)."
+                                ),
+                            }
+                        )
+                    else:
+                        stream_p = eve_stream_p if is_eve else ft_stream_p
+                        supply_p = len(matching_v) * stream_p
+                        if demand_p > supply_p:
+                            errors.append(
+                                {
+                                    "entity": "venues",
+                                    "row": None,
+                                    "id": rtag,
+                                    "code": "TAG_SUPPLY_OVERFLOW",
+                                    "message": (
+                                        f"Tag '{rtag}' ({stream_lbl}) demands {demand_p}p "
+                                        f"but only {supply_p}p are available across {len(matching_v)} venue(s)."
+                                    ),
+                                }
+                            )
+
+            # Sprint 7 Diagnostic 2: Capacity Bottlenecks (when enforce_capacity is True)
+            v_rules = schema.get("venue_rules", {})
+            if bool(v_rules.get("enforce_capacity", False)) and cohorts_meta:
+                tol = float(v_rules.get("capacity_overflow_tolerance", 0.05))
+                venue_by_id_str = {str(v.get("venueId")): v for v in venues}
+                venue_by_name_lower = {
+                    str(v.get("name", "")).strip().lower(): v for v in venues
+                }
+                for row_idx, s in enumerate(sessions, start=1):
+                    sid = str(s.get("sessionId", ""))
+                    req_cap = compute_session_required_capacity(s, cohorts_meta)
+                    if req_cap <= 0:
+                        continue
+                    pref_v = s.get("preferredVenue")
+                    if pref_v is not None and str(pref_v).strip():
+                        pv_str = str(pref_v).strip()
+                        v_obj = venue_by_id_str.get(pv_str) or venue_by_name_lower.get(pv_str.lower())
+                        if v_obj is not None:
+                            v_cap = v_obj.get("capacity")
+                            if isinstance(v_cap, (int, float)) and v_cap > 0 and float(v_cap) * (1.0 + tol) < float(req_cap):
+                                warnings.append(
+                                    {
+                                        "entity": "sessions",
+                                        "row": row_idx,
+                                        "id": sid,
+                                        "code": "PREFERRED_VENUE_UNDERSIZED",
+                                        "message": (
+                                            f"Session '{sid}' needs {req_cap} seats, but preferred venue "
+                                            f"'{v_obj.get('name', pv_str)}' holds {int(v_cap)}."
+                                        ),
+                                    }
+                                )
+                        continue
+
+                    rtag = get_session_required_tag(s, schema)
+                    if rtag and has_tagged_venues:
+                        cand_venues = [v for v in venues if rtag in get_venue_tags(v)]
+                    else:
+                        cand_venues = [
+                            v for v in venues
+                            if str(v.get("category", "")).strip() == str(s.get("requiredVenueCategory", "")).strip()
+                        ]
+                    caps = [
+                        int(v["capacity"])
+                        for v in cand_venues
+                        if isinstance(v.get("capacity"), (int, float)) and v["capacity"] > 0
+                    ]
+                    if caps:
+                        max_cap = max(caps)
+                        if float(max_cap) * (1.0 + tol) < float(req_cap):
+                            errors.append(
+                                {
+                                    "entity": "sessions",
+                                    "row": row_idx,
+                                    "id": sid,
+                                    "code": "CAPACITY_EXCEEDED",
+                                    "message": (
+                                        f"Session '{sid}' requires {req_cap} seats, exceeding the largest "
+                                        f"eligible venue ({max_cap} seats, +{int(tol * 100)}% tolerance)."
+                                    ),
+                                }
+                            )
 
         summary = {
             "sessions": len(sessions),

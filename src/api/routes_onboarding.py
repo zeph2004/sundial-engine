@@ -21,14 +21,14 @@ from src.api.state import AppStateManager
 
 router = APIRouter(tags=["Data Onboarding & Validation"])
 
-ALLOWED_ENTITIES = ("venues", "lecturers", "sessions")
+ALLOWED_ENTITIES = ("venues", "lecturers", "sessions", "cohorts")
 
 CSV_TEMPLATES: Dict[str, Tuple[List[str], List[List[str]]]] = {
     "venues": (
-        ["venue_id", "name", "capacity", "venue_type", "department_prefix"],
+        ["venue_id", "name", "capacity", "venue_type", "department_prefix", "tags", "zone"],
         [
-            ["101", "Lecture Hall A1", "120", "Theory / Lecture Room", "GEN"],
-            ["102", "Computer Lab R42", "45", "Computer / Digital Lab", "CS"],
+            ["101", "Lecture Hall A1", "120", "Theory / Lecture Room", "GEN", "lecture", "Main"],
+            ["102", "Computer Lab R42", "45", "Computer / Digital Lab", "CS", "computer-lab", "Main"],
         ],
     ),
     "lecturers": (
@@ -36,6 +36,13 @@ CSV_TEMPLATES: Dict[str, Tuple[List[str], List[List[str]]]] = {
         [
             ["L001", "Dr. Amina K. Hassan", "Computer Science"],
             ["L002", "Eng. Joseph M. Mollel", "Civil Engineering"],
+        ],
+    ),
+    "cohorts": (
+        ["cohort_id", "name", "student_count", "home_zone"],
+        [
+            ["L5CS", "Level 5 Computer Science", "85", "Main"],
+            ["L5IT", "Level 5 Information Technology", "75", "Main"],
         ],
     ),
     "sessions": (
@@ -49,6 +56,7 @@ CSV_TEMPLATES: Dict[str, Tuple[List[str], List[List[str]]]] = {
             "is_evening_stream",
             "preferred_venue",
             "split_override",
+            "required_tag",
         ],
         [
             [
@@ -61,6 +69,7 @@ CSV_TEMPLATES: Dict[str, Tuple[List[str], List[List[str]]]] = {
                 "false",
                 "",
                 "",
+                "lecture",
             ],
             [
                 "CST 05102",
@@ -72,6 +81,7 @@ CSV_TEMPLATES: Dict[str, Tuple[List[str], List[List[str]]]] = {
                 "false",
                 "Comp R32/33 Lab",
                 "",
+                "computer-lab",
             ],
         ],
     ),
@@ -157,6 +167,54 @@ def _infer_required_category(
     return "Engineering / Science Lab"
 
 
+def _derive_default_venue_tags(venue_type: str, category: str) -> List[str]:
+    """Derives fallback lowercase tags from venue_type/category when `tags` is blank."""
+    raw = f"{venue_type} {category}".strip().lower()
+    if any(k in raw for k in ("theory", "lecture", "hall", "general", "classroom")):
+        return ["lecture"]
+    if "workshop" in raw:
+        return ["workshop"]
+    if "lab" in raw:
+        return ["lab"]
+    cleaned = venue_type.strip().lower() or category.strip().lower()
+    return [cleaned] if cleaned else ["lecture"]
+
+
+def _parse_tags(raw: Any, venue_type: str, category: str) -> List[str]:
+    if isinstance(raw, list):
+        tokens = [str(x).strip().lower() for x in raw if str(x).strip()]
+    else:
+        tokens = [
+            part.strip().lower()
+            for part in str(raw or "").replace(",", ";").split(";")
+            if part.strip()
+        ]
+    seen: List[str] = []
+    for t in tokens:
+        if t not in seen:
+            seen.append(t)
+    return seen if seen else _derive_default_venue_tags(venue_type, category)
+
+
+def _derive_required_tag(
+    session_type: str,
+    raw_required_tag: Any,
+    schema_config: Dict[str, Any] | None = None,
+) -> str:
+    explicit = str(raw_required_tag or "").strip().lower()
+    if explicit:
+        return explicit
+    default_map = (
+        (schema_config or {}).get("venue_rules", {}).get("default_tag_by_session_type", {})
+    )
+    st_lower = str(session_type or "Theory").strip().lower()
+    if isinstance(default_map, dict):
+        for k, v in default_map.items():
+            if str(k).strip().lower() == st_lower and str(v).strip():
+                return str(v).strip().lower()
+    return st_lower or "lecture"
+
+
 def _parse_venues_rows(rows: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[str]]:
     normalized: List[Dict[str, Any]] = []
     warnings: List[str] = []
@@ -184,6 +242,8 @@ def _parse_venues_rows(rows: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]]
         vtype = str(row.get("venue_type", row.get("category", "Theory / Lecture Room"))).strip()
         cat = _normalize_venue_category(vtype)
         dept_pref = str(row.get("department_prefix", row.get("departmentPrefix", ""))).strip().upper()
+        tags = _parse_tags(row.get("tags"), vtype, cat)
+        zone = str(row.get("zone", "") or "").strip()
 
         normalized.append(
             {
@@ -194,10 +254,44 @@ def _parse_venues_rows(rows: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]]
                 "upstreamType": "Theory" if cat == "Theory / Lecture Room" else "Lab",
                 "capacity": cap,
                 "departmentPrefix": dept_pref,
+                "tags": tags,
+                "zone": zone,
                 "location": str(row.get("location", "")).strip(),
             }
         )
     return normalized, warnings
+
+
+def _parse_cohorts_rows(
+    rows: List[Dict[str, Any]],
+) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    cohorts_map: Dict[str, Dict[str, Any]] = {}
+    warnings: List[str] = []
+    for idx, row in enumerate(rows, start=1):
+        cid = str(row.get("cohort_id", row.get("cohortId", "")) or "").strip()
+        if not cid:
+            raise ValueError(f"cohorts row {idx}: missing required field 'cohort_id'.")
+        name = str(row.get("name", "") or "").strip() or cid
+        sc_raw = row.get("student_count", row.get("studentCount"))
+        student_count: int | None = None
+        if sc_raw is not None and str(sc_raw).strip() != "":
+            try:
+                sc_val = int(float(str(sc_raw).strip()))
+                if sc_val < 0:
+                    raise ValueError("must be >= 0")
+                student_count = sc_val if sc_val > 0 else None
+            except ValueError as exc:
+                raise ValueError(
+                    f"cohorts row {idx}: invalid student_count '{sc_raw}' (must be a non-negative integer)."
+                ) from exc
+        home_zone = str(row.get("home_zone", row.get("homeZone", "")) or "").strip() or None
+        cohorts_map[cid] = {
+            "cohort_id": cid,
+            "name": name,
+            "student_count": student_count,
+            "home_zone": home_zone,
+        }
+    return cohorts_map, warnings
 
 
 def _parse_lecturers_rows(rows: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[str]]:
@@ -276,6 +370,11 @@ def _parse_sessions_rows(
                 venues=venues,
                 module_code=mod_code,
             )
+            req_tag = _derive_required_tag(
+                stype,
+                row.get("required_tag", row.get("requiredTag")),
+                schema_config=schema_config,
+            )
 
             if not cohorts:
                 warnings.append(f"Session '{sid}' (row {idx}) has no cohorts assigned.")
@@ -290,6 +389,7 @@ def _parse_sessions_rows(
                     "moduleName": mod_name,
                     "sessionType": stype,
                     "requiredVenueCategory": req_cat,
+                    "requiredTag": req_tag,
                     "durationPeriods": dur,
                     "targetCohorts": cohorts,
                     "cohortRaw": " + ".join(cohorts),
@@ -337,6 +437,11 @@ def _parse_sessions_rows(
             preferred_venue=pref_venue,
             venues=venues,
             module_code=mod_code,
+        )
+        req_tag = _derive_required_tag(
+            stype,
+            row.get("required_tag", row.get("requiredTag")),
+            schema_config=schema_config,
         )
 
         if mode == "allocations_hours":
@@ -401,6 +506,7 @@ def _parse_sessions_rows(
                 is_evening_stream=is_eve,
                 preferred_venue=pref_venue,
                 cohort_level=str(row.get("cohortLevel", "")),
+                required_tag=req_tag,
             )
         )
 
@@ -457,7 +563,21 @@ def _read_uploaded_records(entity: str, filename: str, raw_bytes: bytes) -> List
         else:
             required_cols = set(CSV_TEMPLATES[entity][0])
             # Allow optional columns to be omitted
-            optional_cols = {"preferred_venue", "department_prefix", "department", "module_name"}
+            optional_cols = {
+                "preferred_venue",
+                "department_prefix",
+                "department",
+                "module_name",
+                "tags",
+                "zone",
+                "name",
+                "student_count",
+                "home_zone",
+            }
+            if entity == "venues":
+                optional_cols.discard("name")
+            if entity == "lecturers":
+                optional_cols.discard("name")
             missing = sorted((required_cols - optional_cols) - headers)
             if missing:
                 raise ValueError(
@@ -484,7 +604,17 @@ def get_onboarding_status(
     _admin: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, Any]:
     manager = _get_manager(request)
-    sources = manager.state.get("onboarding_sources", {})
+    sources = dict(manager.state.get("onboarding_sources", {}))
+    if "cohorts" not in sources:
+        sources["cohorts"] = {
+            "filename": None,
+            "row_count": len(manager.state.get("cohorts") or {}),
+            "updated_at": None,
+            "source": "optional_empty",
+            "optional": True,
+        }
+    else:
+        sources["cohorts"] = {**sources["cohorts"], "optional": True}
     return {
         "dataset_mode": manager.state.get("dataset_mode", "1233_clean"),
         "entities": sources,
@@ -542,6 +672,19 @@ async def upload_onboarding_entity(
 
     try:
         raw_records = _read_uploaded_records(entity, filename, raw_bytes)
+        if entity == "cohorts":
+            cohorts_map, warnings = _parse_cohorts_rows(raw_records)
+            manager.uploads_dir.mkdir(parents=True, exist_ok=True)
+            out_file = manager.uploads_dir / "cohorts.json"
+            with open(out_file, "w", encoding="utf-8") as f:
+                json.dump(cohorts_map, f, indent=2)
+                f.write("\n")
+            manager.update_cohorts_data(cohorts_map=cohorts_map, filename=filename)
+            return {
+                "entity": "cohorts",
+                "rows_loaded": len(cohorts_map),
+                "warnings": warnings,
+            }
         if entity == "venues":
             normalized, warnings = _parse_venues_rows(raw_records)
             session_mode = None
@@ -600,6 +743,16 @@ async def upload_onboarding_entity(
         "rows_loaded": len(normalized),
         "warnings": warnings,
     }
+
+
+@router.delete("/api/onboarding/cohorts")
+def clear_onboarding_cohorts(
+    request: Request,
+    _admin: Dict[str, Any] = Depends(require_admin),
+) -> Dict[str, Any]:
+    manager = _get_manager(request)
+    manager.clear_cohorts_data()
+    return {"status": "cleared", "entity": "cohorts", "rows_loaded": 0}
 
 
 @router.post("/api/onboarding/validate")

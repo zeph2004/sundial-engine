@@ -88,6 +88,7 @@ class TimetableCSPSolver:
         include_fallback_venues: bool = False,
         timeout_seconds: float = 60.0,
         pinned_assignments: Dict[str, Tuple[int | str, int, int | str]] | None = None,
+        cohorts_meta: Dict[str, Dict[str, Any]] | None = None,
     ) -> None:
         self.sessions = sessions
         self.venues = venues
@@ -96,6 +97,7 @@ class TimetableCSPSolver:
         self.include_fallback_venues = include_fallback_venues
         self.timeout_seconds = timeout_seconds
         self.pinned_assignments = pinned_assignments
+        self.cohorts_meta = cohorts_meta
 
         grid = schema["calendar_grid"]
         self.periods_per_day: int = grid.get("periods_per_day", 18)
@@ -103,6 +105,14 @@ class TimetableCSPSolver:
         self.active_days: List[str] = list(active_days)
         self.day_to_idx: Dict[str, int] = {d: i for i, d in enumerate(active_days)}
         self.idx_to_day: Dict[int, str] = {i: d for i, d in enumerate(active_days)}
+        self.break_slots: Set[int] = set(grid.get("breaks_after_periods", []))
+        self.forbid_adjacent_zone_switch: bool = bool(
+            schema.get("venue_rules", {}).get("forbid_adjacent_zone_switch", False)
+        )
+        self.venue_zone: Dict[int | str, str] = {
+            v["venueId"]: str(v.get("zone", "") or "").strip().lower()
+            for v in venues
+        }
 
         # Map sessions and venues
         self.session_by_id: Dict[str, Dict[str, Any]] = {s["sessionId"]: s for s in sessions}
@@ -182,6 +192,7 @@ class TimetableCSPSolver:
                 schema=schema,
                 affinity_config=affinity_config,
                 include_fallbacks=include_fallback_venues,
+                cohorts_meta=cohorts_meta,
             )
             self.compatible_venues[sid] = ordered_vids
             self.venue_tier_label[sid] = tier_labels
@@ -325,6 +336,15 @@ class TimetableCSPSolver:
             for peer in self.same_module_peers[sid]
             if peer in self.assignments
         ]
+        assigned_zone_neighbors = (
+            [
+                (self.assignments[nb], self.var_duration[nb])
+                for nb in self.adj[sid]
+                if nb in self.assignments
+            ]
+            if self.forbid_adjacent_zone_switch
+            else []
+        )
 
         scored_placements: List[Tuple[int, int, int, int, int, int, int, int, Tuple[str, int, int | str]]] = []
         for day, start_p in active_slots[sid]:
@@ -345,16 +365,50 @@ class TimetableCSPSolver:
             if hop_conflict:
                 continue
 
+            # Optional hard rule: forbid adjacent zone switch when not separated by a break
+            required_zone: Optional[str] = None
+            if self.forbid_adjacent_zone_switch and assigned_zone_neighbors:
+                zone_conflict = False
+                for (nb_day, nb_sp, nb_vid), nb_dur in assigned_zone_neighbors:
+                    if nb_day != day:
+                        continue
+                    nb_zone = self.venue_zone.get(nb_vid, "")
+                    if not nb_zone:
+                        continue
+                    adj_after = end_p_excl == nb_sp and (end_p_excl - 1) not in self.break_slots
+                    adj_before = nb_sp + nb_dur == start_p and (nb_sp + nb_dur - 1) not in self.break_slots
+                    if adj_after or adj_before:
+                        if required_zone is None:
+                            required_zone = nb_zone
+                        elif required_zone != nb_zone:
+                            zone_conflict = True
+                            break
+                if zone_conflict:
+                    continue
+
             # Find best free venue in priority order [Tier 1A -> Tier 1B -> Tier 1C -> Tier 2]
             chosen_venue: Optional[int | str] = None
             if forced_vid is not None:
-                if forced_vid in tier_ranks and (venue_busy[forced_vid] & time_mask) == 0:
+                if (
+                    forced_vid in tier_ranks
+                    and (venue_busy[forced_vid] & time_mask) == 0
+                    and (
+                        required_zone is None
+                        or not self.venue_zone.get(forced_vid, "")
+                        or self.venue_zone.get(forced_vid, "") == required_zone
+                    )
+                ):
                     chosen_venue = forced_vid
             else:
                 for vid in compat_vids:
-                    if (venue_busy[vid] & time_mask) == 0:
-                        chosen_venue = vid
-                        break
+                    if (venue_busy[vid] & time_mask) != 0:
+                        continue
+                    if required_zone is not None:
+                        vz = self.venue_zone.get(vid, "")
+                        if vz and vz != required_zone:
+                            continue
+                    chosen_venue = vid
+                    break
 
             if chosen_venue is None:
                 continue
@@ -843,7 +897,7 @@ def classify_saturday_placements(
         sid = s["sessionId"]
         cohs = s.get("targetCohorts", [])
         stype = s.get("sessionType", "Theory")
-        if s["groundTruth"]["scheduledDay"] == "SATURDAY":
+        if (s.get("groundTruth") or {}).get("scheduledDay") == "SATURDAY":
             gt_sat_sessions.append(sid)
             gt_sat_cohorts.update(cohs)
 
@@ -1104,6 +1158,8 @@ def verify_solution(
     assignments: Dict[str, Tuple[str, int, int | str]],
     initial_domains: Dict[str, List[Tuple[str, int, int | str]]],
     venue_tier_labels: Optional[Dict[str, Dict[int | str, str]]] = None,
+    venues: Optional[List[Dict[str, Any]]] = None,
+    schema: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Independent Post-Solve Hard-Constraint, Saturday Fallback & Venue Affinity Verifier.
@@ -1124,6 +1180,19 @@ def verify_solution(
     cohort_overlaps = 0
     venue_double_bookings = 0
     venue_hopping_violations = 0
+    zone_switch_violations = 0
+
+    forbid_zone_switch = bool(
+        (schema or {}).get("venue_rules", {}).get("forbid_adjacent_zone_switch", False)
+    )
+    break_slots = set(
+        (schema or {}).get("calendar_grid", {}).get("breaks_after_periods", [])
+    )
+    venue_zone_map = (
+        {v["venueId"]: str(v.get("zone", "") or "").strip().lower() for v in venues}
+        if venues
+        else {}
+    )
 
     n = len(sessions)
     for i in range(n):
@@ -1170,6 +1239,20 @@ def verify_solution(
             ):
                 venue_hopping_violations += 1
 
+            if forbid_zone_switch and day_a == day_b and not intervals_overlap(day_a, start_a, dur_a, day_b, start_b, dur_b):
+                za = venue_zone_map.get(ven_a, "")
+                zb = venue_zone_map.get(ven_b, "")
+                if za and zb and za != zb:
+                    shares_person = bool(
+                        (cohs_a & set(sb.get("targetCohorts", [])))
+                        or (lecs_a & set(sb.get("lecturers", [])))
+                    )
+                    if shares_person:
+                        adj_ab = start_a + dur_a == start_b and (start_a + dur_a - 1) not in break_slots
+                        adj_ba = start_b + dur_b == start_a and (start_b + dur_b - 1) not in break_slots
+                        if adj_ab or adj_ba:
+                            zone_switch_violations += 1
+
     evening_total = 0
     evening_twilight_used = 0
     tier_counts: Counter = Counter()
@@ -1213,6 +1296,7 @@ def verify_solution(
         and cohort_overlaps == 0
         and venue_double_bookings == 0
         and venue_hopping_violations == 0
+        and zone_switch_violations == 0
     )
 
     return {
@@ -1225,6 +1309,7 @@ def verify_solution(
         "cohort_overlaps": cohort_overlaps,
         "venue_double_bookings": venue_double_bookings,
         "venue_hopping_violations": venue_hopping_violations,
+        "zone_switch_violations": zone_switch_violations,
         "lecturer_slot_collisions": sum(1 for v in lec_slot_usage.values() if len(v) > 1),
         "cohort_slot_collisions": sum(1 for v in coh_slot_usage.values() if len(v) > 1),
         "venue_slot_collisions": sum(1 for v in ven_slot_usage.values() if len(v) > 1),

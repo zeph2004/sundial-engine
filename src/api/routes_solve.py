@@ -177,6 +177,7 @@ def solve_active_timetable(
 
     sessions = manager.state["sessions"]
     venues = manager.state["venues"]
+    cohorts_meta = manager.state.get("cohorts") or None
     affinity_config = (
         manager.state.get("venue_affinity")
         if manager.state.get("dataset_mode") != "custom_upload"
@@ -191,6 +192,7 @@ def solve_active_timetable(
         schema=active_schema,
         affinity_config=affinity_config,
         pinned_assignments=solver_pins,
+        cohorts_meta=cohorts_meta,
     )
     try:
         csp_assignments, csp_stats = solver.solve(pinned_assignments=solver_pins)
@@ -225,6 +227,7 @@ def solve_active_timetable(
             venue_tier_label=solver.venue_tier_label,
             affinity_config=affinity_config,
             pinned_session_ids=set(solver_pins.keys()),
+            cohorts_meta=cohorts_meta,
         )
         final_assignments, opt_stats = optimizer.optimize(
             max_iterations=body.max_iterations
@@ -234,13 +237,19 @@ def solve_active_timetable(
 
     # 4. Independent Hard-Constraint Verification
     initial_domains = build_domains(
-        sessions, venues, active_schema, affinity_config=affinity_config
+        sessions,
+        venues,
+        active_schema,
+        affinity_config=affinity_config,
+        cohorts_meta=cohorts_meta,
     )
     verification = verify_solution(
         sessions,
         final_assignments,
         initial_domains,
         venue_tier_labels=solver.venue_tier_label,
+        venues=venues,
+        schema=active_schema,
     )
     hard_violations = (
         verification["unassigned_count"]
@@ -249,6 +258,7 @@ def solve_active_timetable(
         + verification["cohort_overlaps"]
         + verification["venue_double_bookings"]
         + verification.get("venue_hopping_violations", 0)
+        + verification.get("zone_switch_violations", 0)
     )
 
     # 5. Condition 1 Saturday Overflow Explanations

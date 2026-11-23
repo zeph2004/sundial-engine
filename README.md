@@ -32,10 +32,14 @@ Every institutional rule—calendar grid, breaks, Full-Time/Evening streams, ven
 ## Key Features (v1.0)
 
 - **2-Stage Solving Pipeline (`src/csp/` — 100% pure Python stdlib):**
-  1. **Phase 3 — Exact CSP Solver (`solver.py`):** Encodes the `6 days × 18 periods` (`108`-slot) weekly grid into a Python integer bitmask for $O(1)$ overlap checks. Uses weekday-aware MRV + conflict-graph degree + block-duration ordering, 3-tier departmental venue affinity (with hard lab/workshop sub-pool locking), a strict 2-condition Saturday fallback (Mon–Fri default), and reversible eager forward checking (`undo_log`, zero `deepcopy`).
-  2. **Phase 4 — Pluggable Soft-Constraint Optimiser (`optimizer.py`):** Declarative JSON-configured `@register_soft_constraint` registry with 7 built-in rules plus custom runtime rules, optimised via hard-constraint-preserving **Simulated Annealing** (`40,000` iterations) with $O(1)$ incremental $\Delta E$ scoring.
-- **Course Allocations (`hours_per_week`) & Auto-Chunker (`src/api/chunker.py`):** Registrars can upload weekly course hours (`hours_per_week`), `weekly_periods`, or legacy pre-split `duration_periods`. Sundial automatically converts hours using the institution's period duration and splits them into balanced teaching blocks (with optional `split_override` such as `3+3` and non-blocking rounding notices).
-- **Theory-Only Institution Support:** Pre-flight validation and solving cleanly handle institutions with zero Lab/Workshop venues or sessions.
+  1. **Phase 3 — Exact CSP Solver (`solver.py`):** Encodes the `6 days × 18 periods` (`108`-slot) weekly grid into a Python integer bitmask for $O(1)$ overlap checks. Uses weekday-aware MRV + conflict-graph degree + block-duration ordering, semantic venue tag matching (`tags` / `required_tag`), 3-tier departmental venue affinity, a hard no-back-to-back same-module venue-hopping invariant, optional cross-campus travel lock (`forbid_adjacent_zone_switch`), a strict 2-condition Saturday fallback (Mon–Fri default), and reversible eager forward checking (`undo_log`, zero `deepcopy`).
+  2. **Phase 4 — Pluggable Soft-Constraint Optimiser (`optimizer.py`):** Declarative JSON-configured `@register_soft_constraint` registry with 9 built-in rules (including `prefer_home_zone` and `spread_module_across_days`) plus custom runtime rules, optimised via hard-constraint-preserving **Simulated Annealing** (`40,000` iterations) with $O(1)$ incremental $\Delta E$ scoring.
+- **Semantic Venue Tags, Multi-Campus Zones & Optional Seat Capacity (`venue_rules`):**
+  - **Tags:** Every venue carries semantic `tags` (e.g., `lecture`, `computer-lab`, `science-lab`, `workshop`, `studio`, `field`) and every session resolves a `required_tag` (explicit or mapped via `default_tag_by_session_type`), guaranteeing zero illegal room placements across any institution.
+  - **Multi-Campus / College Zones (UDOM-ready):** Venues carry an optional `zone` (e.g., `Main`, `CIVE`, `CNMS`, `CHSS`) and cohorts carry an optional `home_zone`. Enable `prefer_home_zone` to keep cohorts inside their home college and `forbid_adjacent_zone_switch` to prevent impossible back-to-back cross-campus transitions.
+  - **Optional Seat Capacity:** Toggle `enforce_capacity` in Institution Settings with configurable `capacity_overflow_tolerance` (0–50%) when `cohorts.csv` provides `student_count` and `venues.csv` provides `capacity`. Institutions without headcount data leave capacity enforcement off with zero friction.
+- **Course Allocations (`hours_per_week`) & Config-Driven Auto-Chunker (`src/api/chunker.py`):** Registrars can upload weekly course hours (`hours_per_week`), `weekly_periods`, or legacy pre-split `duration_periods`. Sundial automatically converts hours using the institution's period duration and splits them into balanced teaching blocks using `schema_config.session_chunking` (configurable per session type in Institution Settings, with optional per-row `split_override` such as `3+3` and non-blocking rounding notices).
+- **Theory-Only & Multi-Campus Institution Support:** Pre-flight validation and solving cleanly handle Theory-only colleges, technical institutes (ATC), and multi-college universities (UDOM).
 - **Registrar Solver Studio (`/studio`):**
   - **Interactive Session Pinning:** Click any timetable block to lock/unlock it in its exact `(day, start_period, venue_id)` slot across both Phase 3 and Phase 4, with instant 108-bit clash validation and one-click *Clear all pins*.
   - **Docked Soft-Constraint Drawer:** Toggle rules on/off, adjust priorities via a 10-tier weight scale, edit rule parameters, or switch to **Advanced (JSON)** mode with live syntax validation and reset-to-defaults.
@@ -52,14 +56,15 @@ Evaluated on the **Arusha Technical College (ATC)** master timetable (`75` venue
 
 | Metric | Mode A: Clean Primary (`1,233` sessions) | Mode B: Full Master (`1,299` sessions) | Raw ATC Ground Truth (`1,299` sessions) |
 | :--- | :---: | :---: | :---: |
-| **Phase 3 CSP Solve Time** | `916.2 ms` | `1,064.5 ms` | Human-authored |
-| **Phase 4 SA Optimization (`40,000` iter)** | `446.0 ms` (`1.36 s` total) | `451.3 ms` (`1.52 s` total) | — |
+| **Phase 3 CSP Solve Time** | `1,005.6 ms` | `1,053.4 ms` | Human-authored |
+| **Phase 4 SA Optimization (`40,000` iter)** | `780.0 ms` (`1.79 s` total) | `620.2 ms` (`1.67 s` total) | — |
 | **Backtracks** | **`0`** | **`0`** | — |
 | **Hard Constraint Violations** | **`0`** (`0` Lec / `0` Coh / `0` Ven) | **`0`** (`0` Lec / `0` Coh / `0` Ven) | `224` (`71` Lec / `71` Coh / `77` Ven / `5` Unary) |
-| **Soft-Objective Reduction (SA)** | **`-41.2%`** (`37,877.5` $\to$ `22,287.5`) | **`-29.4%`** (`45,143.8` $\to$ `31,862.5`) | — |
-| **100% Saturday-Free Cohorts (Phase 3 / Phase 4)** | **`111 / 121` (`91.7%`)** / `108 / 121` (`89.3%`) | **`107 / 121` (`88.4%`)** / `100 / 121` (`82.6%`) | `86 / 121` (`71.1%`) |
-| **Saturday Theory Sessions (Phase 4)** | **`2`** *(down from 17)* | **`9`** *(down from 23)* | `17` |
-| **Tier-1 Departmental Venue Affinity** | **`99.8%`** *(Tier 1A exact: `84.9%`)* | **`99.8%`** *(Tier 1A exact: `82.5%`)* | `100.0%` |
+| **Illegal Room-Tag Placements** | **`0`** (`100%` tag compliance) | **`0`** (`100%` tag compliance) | — |
+| **Soft-Objective Reduction (SA)** | **`-51.7%`** (`49,727.5` $\to$ `24,007.5`) | **`-39.8%`** (`71,840.0` $\to$ `43,221.2`) | — |
+| **100% Saturday-Free Cohorts (Phase 3 / Phase 4)** | **`111 / 121` (`91.7%`)** / `108 / 121` (`89.3%`) | **`104 / 121` (`86.0%`)** / `101 / 121` (`83.5%`) | `86 / 121` (`71.1%`) |
+| **Saturday Theory Sessions (Phase 4)** | **`1`** *(down from 17)* | **`9`** *(down from 23)* | `17` |
+| **Tier-1 Departmental Venue Affinity** | **`99.9%`** *(Tier 1A exact: `82.2%`)* | **`99.0%`** *(Tier 1A exact: `78.5%`)* | `100.0%` |
 | **Noticeboard PDF Export** | `33.0 ms` (single) / `2.24 s` (121-page master) | — | — |
 
 ---
@@ -148,10 +153,11 @@ Interactive OpenAPI / Swagger UI documentation is available when the backend is 
 
 | Method | Endpoint | Auth | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/onboarding/status` | Admin Bearer | Returns filename, row count (`row_count` + `input_rows` if expanded), timestamp, and source per entity. |
-| `GET` | `/api/onboarding/templates/{entity}` | Admin Bearer | Downloads a CSV template (`venues`, `lecturers`, or `sessions` in Course Allocations `hours_per_week` format). |
-| `POST` | `/api/onboarding/upload/{entity}` | Admin Bearer | Uploads a `.csv` or `.json` file independently. Auto-detects `hours_per_week`, `weekly_periods`, or legacy `duration_periods` for `sessions`. |
-| `POST` | `/api/onboarding/validate` | Admin Bearer | Runs pigeonhole pre-flight and referential integrity checks (Theory-only safe), returning row-level `errors` and `warnings`. |
+| `GET` | `/api/onboarding/status` | Admin Bearer | Returns filename, row count (`row_count` + `input_rows` if expanded), timestamp, and source per entity (`venues`, `lecturers`, `cohorts`, `sessions`). |
+| `GET` | `/api/onboarding/templates/{entity}` | Admin Bearer | Downloads a CSV template (`venues` with `tags`/`zone`, `lecturers`, optional `cohorts` with `student_count`/`home_zone`, or `sessions` with `hours_per_week` & `required_tag`). |
+| `POST` | `/api/onboarding/upload/{entity}` | Admin Bearer | Uploads a `.csv` or `.json` file independently (`venues`, `lecturers`, `cohorts`, `sessions`). Auto-detects `hours_per_week`, `weekly_periods`, or legacy `duration_periods` for `sessions`. |
+| `DELETE` | `/api/onboarding/cohorts` | Admin Bearer | Clears optional cohort metadata (`student_count` / `home_zone`) without affecting venues, lecturers, or sessions. |
+| `POST` | `/api/onboarding/validate` | Admin Bearer | Runs pigeonhole pre-flight, semantic tag coverage, optional seat capacity, and referential integrity checks, returning row-level `errors` and `warnings`. |
 
 ### Solver & Session Pinning
 
@@ -210,7 +216,7 @@ The frontend runs on **`http://localhost:5173`** and automatically proxies `/api
 # Run standalone pure-Python CSP + SA benchmark (Mode A & Mode B)
 python3 src/csp/solver.py
 
-# Run the complete automated test suite (20 tests across solver, chunker, optimizer, API & PDFs)
+# Run the complete automated test suite (30 tests across solver, chunker, tags/zones/capacity, optimizer, API & PDFs)
 python3 -m unittest discover -s tests -v
 
 # Build production frontend bundle

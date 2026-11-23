@@ -156,6 +156,15 @@ export interface SessionChunkingConfig {
   default: SessionChunkingRule;
 }
 
+export interface VenueRulesConfig {
+  enforce_capacity?: boolean;
+  capacity_overflow_tolerance?: number;
+  forbid_adjacent_zone_switch?: boolean;
+  default_tag_by_session_type?: Record<string, string>;
+  compatibility_map: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
 export interface SchemaConfig {
   schema_version?: string;
   institution?: Record<string, unknown>;
@@ -165,10 +174,7 @@ export interface SchemaConfig {
     evening: SchemaStreamConfig;
     [key: string]: unknown;
   };
-  venue_rules: {
-    compatibility_map: Record<string, unknown>;
-    [key: string]: unknown;
-  };
+  venue_rules: VenueRulesConfig;
   soft_constraints?: Record<string, SoftConstraintRuleConfig>;
   optimizer?: OptimizerConfig;
   session_chunking?: SessionChunkingConfig;
@@ -293,16 +299,17 @@ export interface SchemaUpdateResponse {
   schema_config: SchemaConfig;
 }
 
-export type OnboardingEntityKey = "venues" | "lecturers" | "sessions";
+export type OnboardingEntityKey = "venues" | "lecturers" | "sessions" | "cohorts";
 
 export interface OnboardingSourceInfo {
-  filename: string;
+  filename: string | null;
   row_count: number;
   input_rows?: number;
   mode?: string;
   period_duration_minutes?: number;
-  updated_at: string;
-  source: "preloaded_atc" | "custom_upload" | string;
+  updated_at: string | null;
+  source: "preloaded_atc" | "custom_upload" | "optional_empty" | string;
+  optional?: boolean;
 }
 
 export interface OnboardingStatusResponse {
@@ -311,6 +318,7 @@ export interface OnboardingStatusResponse {
     venues?: OnboardingSourceInfo;
     lecturers?: OnboardingSourceInfo;
     sessions?: OnboardingSourceInfo;
+    cohorts?: OnboardingSourceInfo;
     affinity?: OnboardingSourceInfo;
     [key: string]: OnboardingSourceInfo | undefined;
   };
@@ -535,6 +543,24 @@ export async function uploadEntityFile(
   return apiFetch<UploadEntityResponse>(`/api/onboarding/upload/${entity}`, {
     method: "POST",
     body: formData,
+  });
+}
+
+export function getCohortsTemplateUrl(): string {
+  return "/api/onboarding/templates/cohorts";
+}
+
+export async function uploadCohorts(file: File): Promise<UploadEntityResponse> {
+  return uploadEntityFile("cohorts", file);
+}
+
+export async function clearCohorts(): Promise<{
+  status: string;
+  entity: string;
+  rows_loaded: number;
+}> {
+  return apiFetch("/api/onboarding/cohorts", {
+    method: "DELETE",
   });
 }
 

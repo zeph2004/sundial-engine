@@ -232,10 +232,11 @@ def merge_duplicate_allocation_rows(
 
         mod_code = str(row.get("module_code", row.get("moduleCode", ""))).strip().upper()
         stype = str(row.get("session_type", row.get("sessionType", "Theory"))).strip().lower() or "theory"
+        req_tag = str(row.get("required_tag", row.get("requiredTag", "")) or "").strip().lower()
         cohorts = _split_list(row.get("cohorts", row.get("targetCohorts", [])))
         lecturers = _split_list(row.get("lecturers", []))
         is_eve = _to_bool(row.get("is_evening_stream", row.get("isEveningStream", False)))
-        key = (mod_code, stype, cohorts, lecturers, is_eve)
+        key = (mod_code, stype, req_tag, cohorts, lecturers, is_eve)
 
         if key not in by_key:
             copy_row = dict(row)
@@ -271,6 +272,7 @@ def expand_allocation_to_sessions(
     is_evening_stream: bool,
     preferred_venue: Optional[str],
     cohort_level: str = "",
+    required_tag: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
     Deterministically expands a single course allocation row into len(chunks)
@@ -279,28 +281,29 @@ def expand_allocation_to_sessions(
     expanded: List[Dict[str, Any]] = []
     for idx, dur in enumerate(chunks, start=1):
         sid = f"{base_id}_{idx}"
-        expanded.append(
-            {
-                "sessionId": sid,
-                "moduleCode": module_code,
-                "moduleCodes": [module_code],
-                "moduleName": module_name,
-                "sessionType": session_type,
-                "requiredVenueCategory": required_venue_category,
-                "durationPeriods": dur,
-                "targetCohorts": list(cohorts),
-                "cohortRaw": " + ".join(cohorts),
-                "cohortLevel": cohort_level,
-                "lecturers": list(lecturers),
-                "isEveningStream": is_evening_stream,
-                "preferredVenue": preferred_venue,
-                "groundTruth": {
-                    "scheduledDay": "MONDAY",
-                    "startPeriod": 1,
-                    "endPeriod": dur,
-                    "venueId": None,
-                    "venueName": preferred_venue or "",
-                },
-            }
-        )
+        item: Dict[str, Any] = {
+            "sessionId": sid,
+            "moduleCode": module_code,
+            "moduleCodes": [module_code],
+            "moduleName": module_name,
+            "sessionType": session_type,
+            "requiredVenueCategory": required_venue_category,
+            "durationPeriods": dur,
+            "targetCohorts": list(cohorts),
+            "cohortRaw": " + ".join(cohorts),
+            "cohortLevel": cohort_level,
+            "lecturers": list(lecturers),
+            "isEveningStream": is_evening_stream,
+            "preferredVenue": preferred_venue,
+            "groundTruth": {
+                "scheduledDay": "MONDAY",
+                "startPeriod": 1,
+                "endPeriod": dur,
+                "venueId": None,
+                "venueName": preferred_venue or "",
+            },
+        }
+        if required_tag:
+            item["requiredTag"] = required_tag
+        expanded.append(item)
     return expanded

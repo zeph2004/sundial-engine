@@ -231,6 +231,7 @@ def resolve_session_venues_and_tiers(
     schema: Dict[str, Any],
     affinity_config: Dict[str, Any] | None = None,
     include_fallbacks: bool | None = None,
+    cohorts_meta: Dict[str, Dict[str, Any]] | None = None,
 ) -> Tuple[List[int | str], Dict[int | str, str], Dict[int | str, int]]:
     """
     Resolves the ordered list of compatible venues for `session` along with each venue's
@@ -250,6 +251,8 @@ def resolve_session_venues_and_tiers(
         venues=venues,
         schema=schema,
         include_fallbacks=include_fallbacks,
+        session=session,
+        cohorts_meta=cohorts_meta,
     )
     base_cat_set = set(base_cat_vids)
     venue_by_id = {v["venueId"]: v for v in venues}
@@ -258,6 +261,25 @@ def resolve_session_venues_and_tiers(
     prefixes = extract_module_prefixes(session)
     cohorts = session.get("targetCohorts", [])
     cohort_depts = _extract_cohort_dept_codes(cohorts)
+
+    # Cohort home zones (for ordering home-zone venues ahead of out-of-zone venues)
+    home_zones: Set[str] = set()
+    if cohorts_meta:
+        for c in cohorts:
+            meta = cohorts_meta.get(c)
+            if isinstance(meta, dict):
+                hz = str(meta.get("home_zone", "") or "").strip().lower()
+                if hz:
+                    home_zones.add(hz)
+
+    def _zone_sort_key(vid: int | str) -> int:
+        if not home_zones:
+            return 0
+        vz = str(venue_by_id.get(vid, {}).get("zone", "") or "").strip().lower()
+        return 0 if (vz and vz in home_zones) else 1
+
+    if home_zones:
+        base_cat_vids = sorted(base_cat_vids, key=_zone_sort_key)
 
     # Institution-agnostic signals present directly on uploaded CSVs/JSONs:
     # 1) Exact preferredVenue on session -> Tier 1A

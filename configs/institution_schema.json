@@ -67,6 +67,14 @@
   },
   "venue_rules": {
     "enforce_capacity": false,
+    "capacity_overflow_tolerance": 0.05,
+    "forbid_adjacent_zone_switch": false,
+    "default_tag_by_session_type": {
+      "Theory": "lecture",
+      "Tutorial": "lecture",
+      "Lab": "lab",
+      "Workshop": "workshop"
+    },
     "normalize_case": true,
     "compatibility_map": {
       "Theory / Lecture Room": {
@@ -160,6 +168,12 @@
       "params": {
         "adjacent_extra_penalty": 2.0
       }
+    },
+    "prefer_home_zone": {
+      "enabled": true,
+      "weight": 8.0,
+      "description": "Prefer venues located in the cohort's home campus or college zone.",
+      "params": {}
     }
   },
   "optimizer": {

@@ -9251,7 +9251,11 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 0,
-      "freeSlotsCount": 108
+      "freeSlotsCount": 108,
+      "tags": [
+        "computer-lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 26,
@@ -9263,7 +9267,12 @@
       "location": "ACCT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 1,
-      "freeSlotsCount": 104
+      "freeSlotsCount": 104,
+      "tags": [
+        "workshop",
+        "civil-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 27,
@@ -9275,7 +9284,12 @@
       "location": "ACCT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 5,
-      "freeSlotsCount": 88
+      "freeSlotsCount": 88,
+      "tags": [
+        "workshop",
+        "civil-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 22,
@@ -9287,7 +9301,12 @@
       "location": "Automotive W/S2",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 29,
-      "freeSlotsCount": 48
+      "freeSlotsCount": 48,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 24,
@@ -9299,7 +9318,12 @@
       "location": "Mechanical W/S1",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 4,
-      "freeSlotsCount": 96
+      "freeSlotsCount": 96,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 21,
@@ -9311,7 +9335,12 @@
       "location": "Automotive W/S1",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 16,
-      "freeSlotsCount": 48
+      "freeSlotsCount": 48,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 42,
@@ -9323,7 +9352,12 @@
       "location": "ATC-Automotive block",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 15,
-      "freeSlotsCount": 48
+      "freeSlotsCount": 48,
+      "tags": [
+        "workshop",
+        "automotive-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 63,
@@ -9335,7 +9369,12 @@
       "location": "ATC-Automotive block",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 6,
-      "freeSlotsCount": 90
+      "freeSlotsCount": 90,
+      "tags": [
+        "workshop",
+        "automotive-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 34,
@@ -9347,7 +9386,12 @@
       "location": "Dass Offices Near Mechanical w/shops",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 13,
-      "freeSlotsCount": 76
+      "freeSlotsCount": 76,
+      "tags": [
+        "science-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 41,
@@ -9359,7 +9403,12 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 8,
-      "freeSlotsCount": 88
+      "freeSlotsCount": 88,
+      "tags": [
+        "science-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 40,
@@ -9371,7 +9420,12 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 3,
-      "freeSlotsCount": 96
+      "freeSlotsCount": 96,
+      "tags": [
+        "science-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 50,
@@ -9383,7 +9437,12 @@
       "location": "Near ACCT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 3,
-      "freeSlotsCount": 100
+      "freeSlotsCount": 100,
+      "tags": [
+        "workshop",
+        "civil-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 36,
@@ -9395,7 +9454,12 @@
       "location": "Dass Offices Near Mechanical w/shops",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 26,
-      "freeSlotsCount": 48
+      "freeSlotsCount": 48,
+      "tags": [
+        "science-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 23,
@@ -9407,7 +9471,11 @@
       "location": "Mechanical W/S2",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 1,
-      "freeSlotsCount": 104
+      "freeSlotsCount": 104,
+      "tags": [
+        "computer-lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 88,
@@ -9419,7 +9487,11 @@
       "location": "ICT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 26,
-      "freeSlotsCount": 44
+      "freeSlotsCount": 44,
+      "tags": [
+        "computer-lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 2,
@@ -9431,7 +9503,11 @@
       "location": "ICT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 28,
-      "freeSlotsCount": 32
+      "freeSlotsCount": 32,
+      "tags": [
+        "computer-lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 44,
@@ -9443,7 +9519,11 @@
       "location": "ICT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 27,
-      "freeSlotsCount": 42
+      "freeSlotsCount": 42,
+      "tags": [
+        "computer-lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 6,
@@ -9455,7 +9535,11 @@
       "location": "ICT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 27,
-      "freeSlotsCount": 38
+      "freeSlotsCount": 38,
+      "tags": [
+        "computer-lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 46,
@@ -9467,7 +9551,11 @@
       "location": "ICT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 21,
-      "freeSlotsCount": 68
+      "freeSlotsCount": 68,
+      "tags": [
+        "computer-lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 38,
@@ -9479,7 +9567,12 @@
       "location": "Electrical workshop block",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 10,
-      "freeSlotsCount": 76
+      "freeSlotsCount": 76,
+      "tags": [
+        "workshop",
+        "electrical-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 35,
@@ -9491,7 +9584,12 @@
       "location": "Electrical workshop block",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 11,
-      "freeSlotsCount": 76
+      "freeSlotsCount": 76,
+      "tags": [
+        "workshop",
+        "electrical-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 91,
@@ -9503,7 +9601,12 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 5,
-      "freeSlotsCount": 90
+      "freeSlotsCount": 90,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 39,
@@ -9515,7 +9618,12 @@
       "location": "Electrical workshop block",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 19,
-      "freeSlotsCount": 52
+      "freeSlotsCount": 52,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 8,
@@ -9527,7 +9635,11 @@
       "location": "ATC",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 29,
-      "freeSlotsCount": 48
+      "freeSlotsCount": 48,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 67,
@@ -9539,7 +9651,12 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 0,
-      "freeSlotsCount": 108
+      "freeSlotsCount": 108,
+      "tags": [
+        "field",
+        "geology-field"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 87,
@@ -9551,7 +9668,12 @@
       "location": "Outside College",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 2,
-      "freeSlotsCount": 102
+      "freeSlotsCount": 102,
+      "tags": [
+        "field",
+        "geology-field"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 15,
@@ -9563,7 +9685,12 @@
       "location": "Highway Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 29,
-      "freeSlotsCount": 48
+      "freeSlotsCount": 48,
+      "tags": [
+        "field",
+        "civil-field"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 29,
@@ -9575,7 +9702,12 @@
       "location": "Irrigation Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 2,
-      "freeSlotsCount": 102
+      "freeSlotsCount": 102,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 32,
@@ -9587,7 +9719,12 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 0,
-      "freeSlotsCount": 108
+      "freeSlotsCount": 108,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 33,
@@ -9599,7 +9736,12 @@
       "location": "Mechanical workshop 2",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 20,
-      "freeSlotsCount": 68
+      "freeSlotsCount": 68,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 43,
@@ -9611,7 +9753,12 @@
       "location": "Mechanical workshop 2",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 7,
-      "freeSlotsCount": 94
+      "freeSlotsCount": 94,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 48,
@@ -9623,7 +9770,12 @@
       "location": "Mechanical workshop 2",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 0,
-      "freeSlotsCount": 108
+      "freeSlotsCount": 108,
+      "tags": [
+        "workshop",
+        "mechanical-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 65,
@@ -9635,7 +9787,11 @@
       "location": "ACCT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 42,
-      "freeSlotsCount": 22
+      "freeSlotsCount": 22,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 66,
@@ -9647,7 +9803,12 @@
       "location": "Carpentry W/S",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 0,
-      "freeSlotsCount": 108
+      "freeSlotsCount": 108,
+      "tags": [
+        "workshop",
+        "civil-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 10,
@@ -9659,7 +9820,12 @@
       "location": "Mechanical Workshop",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 2,
-      "freeSlotsCount": 102
+      "freeSlotsCount": 102,
+      "tags": [
+        "workshop",
+        "mechanical-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 11,
@@ -9671,7 +9837,12 @@
       "location": "Mechanical Workshop",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 0,
-      "freeSlotsCount": 108
+      "freeSlotsCount": 108,
+      "tags": [
+        "workshop",
+        "mechanical-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 68,
@@ -9683,7 +9854,12 @@
       "location": "Mechanical W/S1",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 5,
-      "freeSlotsCount": 90
+      "freeSlotsCount": 90,
+      "tags": [
+        "workshop",
+        "mechanical-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 37,
@@ -9695,7 +9871,12 @@
       "location": "Mechanical Workshop",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 6,
-      "freeSlotsCount": 90
+      "freeSlotsCount": 90,
+      "tags": [
+        "workshop",
+        "mechanical-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 69,
@@ -9707,7 +9888,12 @@
       "location": "Mechanical W/S2",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 0,
-      "freeSlotsCount": 108
+      "freeSlotsCount": 108,
+      "tags": [
+        "workshop",
+        "mechanical-workshop"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 47,
@@ -9719,7 +9905,12 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 8,
-      "freeSlotsCount": 82
+      "freeSlotsCount": 82,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 89,
@@ -9731,7 +9922,11 @@
       "location": "UFUNDI TOWER",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 0,
-      "freeSlotsCount": 108
+      "freeSlotsCount": 108,
+      "tags": [
+        "computer-lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 90,
@@ -9743,7 +9938,11 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 0,
-      "freeSlotsCount": 108
+      "freeSlotsCount": 108,
+      "tags": [
+        "computer-lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 59,
@@ -9755,7 +9954,12 @@
       "location": "Dass Offices Near Mechanical w/shops",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 19,
-      "freeSlotsCount": 66
+      "freeSlotsCount": 66,
+      "tags": [
+        "science-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 31,
@@ -9767,7 +9971,11 @@
       "location": "Library Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 28,
-      "freeSlotsCount": 50
+      "freeSlotsCount": 50,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 5,
@@ -9779,7 +9987,11 @@
       "location": "ICT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 43,
-      "freeSlotsCount": 22
+      "freeSlotsCount": 22,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 58,
@@ -9791,7 +10003,11 @@
       "location": "ICT Building",
       "isCombinedRoom": true,
       "occupiedSessionsCount": 34,
-      "freeSlotsCount": 38
+      "freeSlotsCount": 38,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 54,
@@ -9803,7 +10019,11 @@
       "location": "ICT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 43,
-      "freeSlotsCount": 22
+      "freeSlotsCount": 22,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 53,
@@ -9815,7 +10035,11 @@
       "location": "ICT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 27,
-      "freeSlotsCount": 50
+      "freeSlotsCount": 50,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 16,
@@ -9827,7 +10051,11 @@
       "location": "ICT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 22,
-      "freeSlotsCount": 64
+      "freeSlotsCount": 64,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 25,
@@ -9839,7 +10067,11 @@
       "location": "ICT Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 2,
-      "freeSlotsCount": 104
+      "freeSlotsCount": 104,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 51,
@@ -9851,7 +10083,11 @@
       "location": "Irrigation Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 30,
-      "freeSlotsCount": 48
+      "freeSlotsCount": 48,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 7,
@@ -9863,7 +10099,11 @@
       "location": "Irrigation Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 29,
-      "freeSlotsCount": 48
+      "freeSlotsCount": 48,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 57,
@@ -9875,7 +10115,11 @@
       "location": "Irrigation Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 19,
-      "freeSlotsCount": 68
+      "freeSlotsCount": 68,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 14,
@@ -9887,7 +10131,11 @@
       "location": "Irrigation Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 38,
-      "freeSlotsCount": 32
+      "freeSlotsCount": 32,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 3,
@@ -9899,7 +10147,11 @@
       "location": "Irrigation Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 32,
-      "freeSlotsCount": 44
+      "freeSlotsCount": 44,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 20,
@@ -9911,7 +10163,11 @@
       "location": "Irrigation Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 42,
-      "freeSlotsCount": 20
+      "freeSlotsCount": 20,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 56,
@@ -9923,7 +10179,11 @@
       "location": "Irrigation Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 30,
-      "freeSlotsCount": 48
+      "freeSlotsCount": 48,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 12,
@@ -9935,7 +10195,11 @@
       "location": "Irrigation Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 44,
-      "freeSlotsCount": 20
+      "freeSlotsCount": 20,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 55,
@@ -9947,7 +10211,11 @@
       "location": "Irrigation Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 31,
-      "freeSlotsCount": 46
+      "freeSlotsCount": 46,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 19,
@@ -9959,7 +10227,12 @@
       "location": "site",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 0,
-      "freeSlotsCount": 108
+      "freeSlotsCount": 108,
+      "tags": [
+        "field",
+        "civil-field"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 64,
@@ -9971,7 +10244,11 @@
       "location": "ATC-Automotive block",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 13,
-      "freeSlotsCount": 68
+      "freeSlotsCount": 68,
+      "tags": [
+        "computer-lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 61,
@@ -9983,7 +10260,12 @@
       "location": "Soil Lab",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 10,
-      "freeSlotsCount": 76
+      "freeSlotsCount": 76,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 62,
@@ -9995,7 +10277,12 @@
       "location": "Irrigation Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 0,
-      "freeSlotsCount": 108
+      "freeSlotsCount": 108,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 49,
@@ -10007,7 +10294,12 @@
       "location": "Electrical workshop block",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 2,
-      "freeSlotsCount": 100
+      "freeSlotsCount": 100,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 86,
@@ -10019,7 +10311,11 @@
       "location": "Irrigation building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 5,
-      "freeSlotsCount": 92
+      "freeSlotsCount": 92,
+      "tags": [
+        "studio"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 28,
@@ -10031,7 +10327,12 @@
       "location": "Unspecified",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 6,
-      "freeSlotsCount": 90
+      "freeSlotsCount": 90,
+      "tags": [
+        "field",
+        "civil-field"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 45,
@@ -10043,7 +10344,12 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 5,
-      "freeSlotsCount": 90
+      "freeSlotsCount": 90,
+      "tags": [
+        "engineering-lab",
+        "lab"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 18,
@@ -10055,7 +10361,11 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 29,
-      "freeSlotsCount": 48
+      "freeSlotsCount": 48,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 13,
@@ -10067,7 +10377,11 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 29,
-      "freeSlotsCount": 48
+      "freeSlotsCount": 48,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 17,
@@ -10079,7 +10393,11 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 30,
-      "freeSlotsCount": 42
+      "freeSlotsCount": 42,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 1,
@@ -10091,7 +10409,11 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 46,
-      "freeSlotsCount": 14
+      "freeSlotsCount": 14,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 9,
@@ -10103,7 +10425,11 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 28,
-      "freeSlotsCount": 48
+      "freeSlotsCount": 48,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 4,
@@ -10115,7 +10441,11 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 29,
-      "freeSlotsCount": 50
+      "freeSlotsCount": 50,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 52,
@@ -10127,7 +10457,11 @@
       "location": "ATC-Ufundi tower",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 28,
-      "freeSlotsCount": 52
+      "freeSlotsCount": 52,
+      "tags": [
+        "lecture"
+      ],
+      "zone": "Main"
     },
     {
       "venueId": 60,
@@ -10139,7 +10473,12 @@
       "location": "Irrigation Building",
       "isCombinedRoom": false,
       "occupiedSessionsCount": 4,
-      "freeSlotsCount": 96
+      "freeSlotsCount": 96,
+      "tags": [
+        "science-lab",
+        "lab"
+      ],
+      "zone": "Main"
     }
   ],
   "lecturers": [

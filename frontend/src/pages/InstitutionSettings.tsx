@@ -204,6 +204,20 @@ export const InstitutionSettings: React.FC<InstitutionSettingsProps> = ({
   ]);
   const nextChunkRowId = useRef(10);
 
+  // Venue & Campus Rules state
+  const [enforceCapacity, setEnforceCapacity] = useState<boolean>(false);
+  const [capacityTolerancePct, setCapacityTolerancePct] = useState<number>(5);
+  const [forbidZoneSwitch, setForbidZoneSwitch] = useState<boolean>(false);
+  const [defaultTagRows, setDefaultTagRows] = useState<
+    Array<{ id: number; sessionType: string; tag: string }>
+  >([
+    { id: 1, sessionType: "Theory", tag: "lecture" },
+    { id: 2, sessionType: "Tutorial", tag: "lecture" },
+    { id: 3, sessionType: "Lab", tag: "lab" },
+    { id: 4, sessionType: "Workshop", tag: "workshop" },
+  ]);
+  const nextTagRowId = useRef(10);
+
   // Schema save / reset feedback
   const [savingSchema, setSavingSchema] = useState(false);
   const [resettingSchema, setResettingSchema] = useState(false);
@@ -261,6 +275,29 @@ export const InstitutionSettings: React.FC<InstitutionSettingsProps> = ({
       }))
     );
     nextChunkRowId.current = entries.length + 10;
+
+    const vr = schema.venue_rules;
+    setEnforceCapacity(Boolean(vr?.enforce_capacity));
+    setCapacityTolerancePct(
+      Math.round(((vr?.capacity_overflow_tolerance ?? 0.05) * 100) * 10) / 10
+    );
+    setForbidZoneSwitch(Boolean(vr?.forbid_adjacent_zone_switch));
+    const tagEntries = Object.entries(
+      vr?.default_tag_by_session_type || {
+        Theory: "lecture",
+        Tutorial: "lecture",
+        Lab: "lab",
+        Workshop: "workshop",
+      }
+    );
+    setDefaultTagRows(
+      tagEntries.map(([sessionType, tag], idx) => ({
+        id: idx + 1,
+        sessionType,
+        tag,
+      }))
+    );
+    nextTagRowId.current = tagEntries.length + 10;
   };
 
   useEffect(() => {
@@ -526,6 +563,24 @@ export const InstitutionSettings: React.FC<InstitutionSettingsProps> = ({
       };
     }
 
+    if (capacityTolerancePct < 0 || capacityTolerancePct > 50) {
+      clientErrors.push(
+        "Capacity overflow tolerance must be between 0% and 50%."
+      );
+    }
+    const defaultTagMap: Record<string, string> = {};
+    for (const row of defaultTagRows) {
+      const st = row.sessionType.trim();
+      const tg = row.tag.trim().toLowerCase();
+      if (!st || !tg) {
+        clientErrors.push(
+          "Every default tag mapping row must have both a session type and a required tag."
+        );
+        break;
+      }
+      defaultTagMap[st] = tg;
+    }
+
     if (clientErrors.length > 0) {
       setSchemaErrors(clientErrors);
       return;
@@ -591,6 +646,15 @@ export const InstitutionSettings: React.FC<InstitutionSettingsProps> = ({
             buffer_max_period: twilightMax,
           },
         },
+      },
+      venue_rules: {
+        ...baseSchema.venue_rules,
+        enforce_capacity: enforceCapacity,
+        capacity_overflow_tolerance: Number(
+          (capacityTolerancePct / 100).toFixed(4)
+        ),
+        forbid_adjacent_zone_switch: forbidZoneSwitch,
+        default_tag_by_session_type: defaultTagMap,
       },
       session_chunking: {
         min_periods: chunkMinPeriods,
@@ -1043,6 +1107,174 @@ export const InstitutionSettings: React.FC<InstitutionSettingsProps> = ({
                   </label>
                 </div>
               </div>
+            </div>
+          </div>
+
+          {/* Venue & Campus Rules */}
+          <div className="schema-subsection">
+            <div className="subsection-head-row">
+              <div>
+                <h4 className="subsection-title" style={{ marginBottom: 2 }}>
+                  Venue &amp; campus rules
+                </h4>
+                <p className="field-hint" style={{ margin: 0 }}>
+                  Configure optional seat capacity enforcement, multi-campus
+                  zone travel protection, and default venue tags per session
+                  type.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setSchemaSuccess(null);
+                  setDefaultTagRows((prev) => [
+                    ...prev,
+                    { id: nextTagRowId.current++, sessionType: "", tag: "" },
+                  ]);
+                }}
+              >
+                <Plus size={15} />
+                <span>Add mapping</span>
+              </button>
+            </div>
+
+            <div className="stream-bounds-grid">
+              <div className="stream-box">
+                <div className="stream-box-head-row">
+                  <div className="stream-box-title">Seat capacity</div>
+                  <label className="inline-check">
+                    <input
+                      type="checkbox"
+                      checked={enforceCapacity}
+                      onChange={(e) => {
+                        setSchemaSuccess(null);
+                        setEnforceCapacity(e.target.checked);
+                      }}
+                    />
+                    <span>Enforce</span>
+                  </label>
+                </div>
+                <label className="field-label">
+                  Overflow tolerance (%)
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    step={1}
+                    className="field-input mono-num"
+                    disabled={!enforceCapacity}
+                    value={capacityTolerancePct}
+                    onChange={(e) => {
+                      setSchemaSuccess(null);
+                      setCapacityTolerancePct(
+                        Math.min(50, Math.max(0, Number(e.target.value) || 0))
+                      );
+                    }}
+                  />
+                </label>
+                <p className="field-hint">
+                  Requires uploaded cohorts.csv with student_count.
+                </p>
+              </div>
+
+              <div className="stream-box" style={{ gridColumn: "span 2" }}>
+                <div className="stream-box-head-row">
+                  <div className="stream-box-title">
+                    Prevent back-to-back cross-zone travel
+                  </div>
+                  <label className="inline-check">
+                    <input
+                      type="checkbox"
+                      checked={forbidZoneSwitch}
+                      onChange={(e) => {
+                        setSchemaSuccess(null);
+                        setForbidZoneSwitch(e.target.checked);
+                      }}
+                    />
+                    <span>Enabled</span>
+                  </label>
+                </div>
+                <p className="field-hint" style={{ marginTop: 4 }}>
+                  For multi-campus universities (e.g., UDOM): blocks
+                  back-to-back sessions in different zones unless separated by a
+                  break.
+                </p>
+              </div>
+            </div>
+
+            <div className="data-table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Session type</th>
+                    <th>Default required tag</th>
+                    <th style={{ width: 70, textAlign: "right" }}>Remove</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {defaultTagRows.map((row) => (
+                    <tr key={row.id}>
+                      <td>
+                        <input
+                          type="text"
+                          className="table-input"
+                          style={{ width: "100%", maxWidth: 240 }}
+                          placeholder="e.g. Theory, Lab, Studio"
+                          value={row.sessionType}
+                          onChange={(e) => {
+                            setSchemaSuccess(null);
+                            const val = e.target.value;
+                            setDefaultTagRows((prev) =>
+                              prev.map((r) =>
+                                r.id === row.id
+                                  ? { ...r, sessionType: val }
+                                  : r
+                              )
+                            );
+                          }}
+                          aria-label="Session type for tag mapping"
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="text"
+                          className="table-input mono-num"
+                          style={{ width: "100%", maxWidth: 240 }}
+                          placeholder="e.g. lecture, computer-lab"
+                          value={row.tag}
+                          onChange={(e) => {
+                            setSchemaSuccess(null);
+                            const val = e.target.value;
+                            setDefaultTagRows((prev) =>
+                              prev.map((r) =>
+                                r.id === row.id ? { ...r, tag: val } : r
+                              )
+                            );
+                          }}
+                          aria-label="Default required tag"
+                        />
+                      </td>
+                      <td style={{ textAlign: "right" }}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={`Remove ${row.sessionType || "mapping"}`}
+                          aria-label={`Remove ${row.sessionType || "mapping"}`}
+                          onClick={() => {
+                            setSchemaSuccess(null);
+                            setDefaultTagRows((prev) =>
+                              prev.filter((r) => r.id !== row.id)
+                            );
+                          }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
 
