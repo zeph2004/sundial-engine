@@ -14,6 +14,7 @@ import {
   ApiError,
   getSettings,
   resetSchema,
+  resolveApiUrl,
   updateBranding,
   updateSchema,
   uploadLogo,
@@ -832,7 +833,7 @@ export const InstitutionSettings: React.FC<InstitutionSettingsProps> = ({
             <div className="logo-preview-box">
               {logoUrl && !logoBroken ? (
                 <img
-                  src={`${logoUrl}?v=${logoCacheKey}`}
+                  src={`${resolveApiUrl(logoUrl)}?v=${logoCacheKey}`}
                   alt={`${institutionName || "Institution"} logo`}
                   className="logo-preview-img"
                   onError={() => setLogoBroken(true)}

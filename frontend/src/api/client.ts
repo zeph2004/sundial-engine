@@ -634,6 +634,21 @@ export class ApiError extends Error {
   }
 }
 
+export function getApiBaseUrl(): string {
+  const raw =
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+      ?.VITE_API_BASE_URL ?? "";
+  return String(raw).trim().replace(/\/+$/, "");
+}
+
+export function resolveApiUrl(path: string): string {
+  if (!path) return path;
+  if (/^https?:\/\//i.test(path)) return path;
+  const base = getApiBaseUrl();
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  return base ? `${base}${normalized}` : normalized;
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit = {}
@@ -652,7 +667,7 @@ export async function apiFetch<T>(
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(path, {
+  const res = await fetch(resolveApiUrl(path), {
     ...options,
     headers,
   });
@@ -892,7 +907,7 @@ export async function downloadTemplate(
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  const res = await fetch(`/api/onboarding/templates/${entity}`, {
+  const res = await fetch(resolveApiUrl(`/api/onboarding/templates/${entity}`), {
     method: "GET",
     headers,
   });
@@ -934,7 +949,7 @@ export async function uploadEntityFile(
 }
 
 export function getCohortsTemplateUrl(): string {
-  return "/api/onboarding/templates/cohorts";
+  return resolveApiUrl("/api/onboarding/templates/cohorts");
 }
 
 export async function uploadCohorts(file: File): Promise<UploadEntityResponse> {
@@ -1049,7 +1064,7 @@ export function getPublicPdfUrl(
   rev?: string | null
 ): string {
   const base = `/api/public/export/pdf?lens=${encodeURIComponent(lens)}&id=${encodeURIComponent(entityId)}`;
-  return rev ? `${base}&rev=${encodeURIComponent(rev)}` : base;
+  return resolveApiUrl(rev ? `${base}&rev=${encodeURIComponent(rev)}` : base);
 }
 
 export async function downloadSinglePdf(
@@ -1105,7 +1120,9 @@ export async function previewRevisionPdf(
   const useSingle = Boolean(opts?.lens && opts?.entityId);
   const url = useSingle
     ? getPublicPdfUrl(opts!.lens!, opts!.entityId!, revId)
-    : `/api/export/master-pdf?lens=${encodeURIComponent(opts?.lens || "cohort")}&rev=${encodeURIComponent(revId)}`;
+    : resolveApiUrl(
+        `/api/export/master-pdf?lens=${encodeURIComponent(opts?.lens || "cohort")}&rev=${encodeURIComponent(revId)}`
+      );
 
   const res = await fetch(url, {
     method: "GET",
@@ -1155,7 +1172,7 @@ export async function downloadMasterPdf(
 
   const revQs = rev ? `&rev=${encodeURIComponent(rev)}` : "";
   const res = await fetch(
-    `/api/export/master-pdf?lens=${encodeURIComponent(lens)}${revQs}`,
+    resolveApiUrl(`/api/export/master-pdf?lens=${encodeURIComponent(lens)}${revQs}`),
     {
       method: "GET",
       headers,
