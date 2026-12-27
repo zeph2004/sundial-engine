@@ -2,10 +2,20 @@ import json
 import sys
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Tuple, Any
+from typing import Dict, List, Optional, Set, Tuple, Any
 
 if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from src.csp.rules import (
+    EntityRuleIndex,
+    TimeWindowRule,
+    VenueExclusionRule,
+    VenueTagRule,
+    load_schema,
+    migrate_config,
+    session_matches_rule,
+)
 
 
 def load_json(filepath: str | Path) -> Any:
@@ -105,6 +115,32 @@ def get_valid_time_slots(
     return slots
 
 
+def get_valid_time_slots_for_session(
+    session: Dict[str, Any],
+    schema: Dict[str, Any],
+    rule_index: Optional[EntityRuleIndex] = None,
+) -> List[Tuple[str, int]]:
+    """
+    Returns valid (day, start_period) slots for `session`, applying both calendar/stream
+    rules and any active hard entity time_window_rule constraints via the shared predicate.
+    """
+    dur = int(session["durationPeriods"])
+    slots = get_valid_time_slots(
+        is_evening=bool(session["isEveningStream"]),
+        duration=dur,
+        schema=schema,
+    )
+    if rule_index is None and schema.get("entity_rules"):
+        rule_index = EntityRuleIndex.from_schema(schema, sessions=[session])
+    if rule_index is None or not rule_index.hard_session_time_rules:
+        return slots
+    return [
+        (day, start_p)
+        for (day, start_p) in slots
+        if rule_index.is_time_slot_allowed_for_session(session, day, start_p, dur)
+    ]
+
+
 def compute_session_required_capacity(
     session: Dict[str, Any],
     cohorts_meta: Dict[str, Dict[str, Any]] | None = None,
@@ -169,18 +205,29 @@ def get_compatible_venues(
     include_fallbacks: bool | None = None,
     session: Dict[str, Any] | None = None,
     cohorts_meta: Dict[str, Dict[str, Any]] | None = None,
+    rule_index: Optional[EntityRuleIndex] = None,
 ) -> List[int | str]:
     """
     Returns venueIds matching the session's venue eligibility rules:
       1. Hard Tag Filter (when session carries `requiredTag` and venues carry `tags`)
          or legacy `compatibility_map` category filter.
       2. Optional Hard Capacity Filter (when `venue_rules.enforce_capacity` is True).
-      3. `preferred_venue` Override: always includes an explicitly specified preferred_venue
-         if it exists in `venues`.
+      3. Shared Hard Entity-Rule Filter (`venue_tag_rule` intersection + `venue_exclusion_rule`),
+         applied strictly BEFORE 3-tier departmental venue affinity and `preferred_venue` habits.
+      4. `preferred_venue` Override: includes an explicitly specified preferred_venue
+         if it exists in `venues` and satisfies all hard entity rules.
     """
     venue_rules = schema.get("venue_rules", {})
     if include_fallbacks is None:
         include_fallbacks = venue_rules.get("allow_fallback_venues_in_initial_domain", True)
+
+    if session is not None and rule_index is None and schema.get("entity_rules"):
+        rule_index = EntityRuleIndex.from_schema(schema, sessions=[session], venues=venues)
+    apply_hard_venue_rules = bool(
+        session is not None
+        and rule_index is not None
+        and (rule_index.hard_venue_tag_rules or rule_index.hard_venue_exclusion_rules)
+    )
 
     req_tag = get_session_required_tag(session, schema) if session is not None else None
     has_tagged_venues = any(bool(get_venue_tags(v)) for v in venues)
@@ -222,13 +269,21 @@ def get_compatible_venues(
                 if float(v_cap) * (1.0 + tolerance) < float(req_cap):
                     continue
 
+        if apply_hard_venue_rules and not rule_index.is_venue_allowed_for_session(session, v):  # type: ignore[union-attr,arg-type]
+            continue
+
         matched_venue_ids.append(v["venueId"])
 
-    # Registrar preferred_venue override: always include if it exists in venues
+    # Registrar preferred_venue override: include if it exists in venues AND satisfies hard entity rules
     if session is not None:
         pref_vid = _find_preferred_venue_id(session, venues)
         if pref_vid is not None and pref_vid not in matched_venue_ids:
-            matched_venue_ids.insert(0, pref_vid)
+            pref_v_obj = next((v for v in venues if v.get("venueId") == pref_vid), None)
+            if pref_v_obj is not None and (
+                not apply_hard_venue_rules
+                or rule_index.is_venue_allowed_for_session(session, pref_v_obj)  # type: ignore[union-attr]
+            ):
+                matched_venue_ids.insert(0, pref_vid)
 
     return matched_venue_ids
 
@@ -240,21 +295,27 @@ def build_domains(
     include_fallback_venues: bool = False,
     affinity_config: Dict[str, Any] | None = None,
     cohorts_meta: Dict[str, Dict[str, Any]] | None = None,
+    rule_index: Optional[EntityRuleIndex] = None,
 ) -> Dict[str, List[Tuple[str, int, int | str]]]:
     """
     Constructs the Unary-Filtered Domain D_i = [(day, start_period, venue_id), ...]
-    for every session x_i in X.
+    for every session x_i in X, applying all active hard entity rules via the shared predicate.
     """
     from src.csp.affinity import resolve_session_venues_and_tiers
+
+    if rule_index is None:
+        rule_index = EntityRuleIndex.from_schema(schema, sessions=sessions, venues=venues)
+    has_venue_time_blocks = bool(rule_index.hard_venue_time_rules)
 
     domains: Dict[str, List[Tuple[str, int, int | str]]] = {}
 
     for s in sessions:
         sid = s["sessionId"]
-        time_slots = get_valid_time_slots(
-            is_evening=s["isEveningStream"],
-            duration=s["durationPeriods"],
-            schema=schema
+        dur = int(s["durationPeriods"])
+        time_slots = get_valid_time_slots_for_session(
+            session=s,
+            schema=schema,
+            rule_index=rule_index,
         )
         if affinity_config is not None:
             compat_venues, _, _ = resolve_session_venues_and_tiers(
@@ -264,6 +325,7 @@ def build_domains(
                 affinity_config=affinity_config,
                 include_fallbacks=include_fallback_venues,
                 cohorts_meta=cohorts_meta,
+                rule_index=rule_index,
             )
         else:
             compat_venues = get_compatible_venues(
@@ -273,14 +335,23 @@ def build_domains(
                 include_fallbacks=include_fallback_venues,
                 session=s,
                 cohorts_meta=cohorts_meta,
+                rule_index=rule_index,
             )
 
         # Cartesian product of valid (day, start_period) x valid venue_id
-        domains[sid] = [
-            (day, start_p, vid)
-            for (day, start_p) in time_slots
-            for vid in compat_venues
-        ]
+        if has_venue_time_blocks:
+            domains[sid] = [
+                (day, start_p, vid)
+                for (day, start_p) in time_slots
+                for vid in compat_venues
+                if rule_index.is_venue_time_allowed(vid, day, start_p, dur)
+            ]
+        else:
+            domains[sid] = [
+                (day, start_p, vid)
+                for (day, start_p) in time_slots
+                for vid in compat_venues
+            ]
 
     return domains
 
@@ -291,15 +362,24 @@ def run_preflight_checks(
     schema: Dict[str, Any],
     include_fallback_venues: bool = False,
     affinity_config: Dict[str, Any] | None = None,
+    cohorts_meta: Dict[str, Dict[str, Any]] | None = None,
 ) -> Dict[str, Any]:
     """
-    Verifies necessary (pigeonhole) capacity conditions before search starts:
-      1. Lecturer Capacity Check
-      2. Cohort Capacity Check
-      3. Venue Category Capacity Check (per stream)
+    Verifies necessary (pigeonhole) capacity conditions and active hard entity_rules
+    before search starts:
+      1. Lecturer Capacity Check (including remaining slots after hard time_window_rule)
+      2. Cohort Capacity Check (including remaining slots after hard time_window_rule)
+      3. Venue Category Capacity Check (per stream, accounting for hard venue time blocks)
       4. Departmental Restricted Sub-Pool Capacity Check (when affinity_config is provided)
+      5. Entity Rules Diagnostics:
+         - Tag-existence check (`missing_tag_metadata`)
+         - Tag-intersection & exclusion check (`zero_compatible_venues` & `partial_tag_coverage`)
+         - Hard time_window_rule capacity deficit & domain wipeout checks
     """
     from src.csp.affinity import resolve_session_venues_and_tiers
+
+    rule_index = EntityRuleIndex.from_schema(schema, sessions=sessions, venues=venues)
+    periods_per_day = int(schema.get("calendar_grid", {}).get("periods_per_day", 18))
 
     ft_slots = set(get_valid_time_slots(is_evening=False, duration=1, schema=schema))
     eve_slots = set(get_valid_time_slots(is_evening=True, duration=1, schema=schema))
@@ -309,7 +389,34 @@ def run_preflight_checks(
     eve_capacity = len(eve_slots)
     both_capacity = len(both_slots)
 
-    # 1. Lecturer Capacity Check
+    # Precompute hard time_window_rule blocked slots per lecturer and per cohort
+    lec_blocked_slots: Dict[str, Set[Tuple[str, int]]] = defaultdict(set)
+    lec_blocking_rule_ids: Dict[str, List[str]] = defaultdict(list)
+    coh_shared_blocked_slots: Dict[str, Set[Tuple[str, int]]] = defaultdict(set)
+    coh_primary_blocked_slots: Dict[str, Set[Tuple[str, int]]] = defaultdict(set)
+    coh_blocking_rule_ids: Dict[str, List[str]] = defaultdict(list)
+
+    for r in rule_index.hard_session_time_rules:
+        r_slots = r.resolve_window_slots(periods_per_day)
+        t_norm = r.target_id.strip().lower()
+        if r.target_type == "lecturer":
+            lec_blocked_slots[t_norm].update(r_slots)
+            lec_blocking_rule_ids[t_norm].append(r.id)
+        elif r.target_type == "cohort":
+            if r.include_shared_sessions:
+                coh_shared_blocked_slots[t_norm].update(r_slots)
+            else:
+                coh_primary_blocked_slots[t_norm].update(r_slots)
+            coh_blocking_rule_ids[t_norm].append(r.id)
+
+    entity_findings: List[Dict[str, Any]] = []
+    entity_warnings: List[Dict[str, Any]] = []
+    missing_tag_findings: List[Dict[str, Any]] = []
+    zero_compat_findings: List[Dict[str, Any]] = []
+    partial_coverage_summaries: List[Dict[str, Any]] = []
+    capacity_deficit_findings: List[Dict[str, Any]] = []
+
+    # 1. Lecturer Capacity Check (accounting for hard time_window_rule blocks)
     lec_loads: Dict[str, Dict[str, int]] = defaultdict(lambda: {"full_time": 0, "evening": 0, "total": 0})
     for s in sessions:
         dur = s["durationPeriods"]
@@ -320,48 +427,157 @@ def run_preflight_checks(
 
     lecturer_violations: List[Dict[str, Any]] = []
     for lec, load in sorted(lec_loads.items()):
-        if load["full_time"] > 0 and load["evening"] > 0:
-            avail = both_capacity
-        elif load["evening"] > 0:
-            avail = eve_capacity
-        else:
-            avail = ft_capacity
+        lec_norm = lec.strip().lower()
+        blocked = lec_blocked_slots.get(lec_norm, set())
+        lec_ft_avail = len(ft_slots - blocked) if blocked else ft_capacity
+        lec_eve_avail = len(eve_slots - blocked) if blocked else eve_capacity
+        lec_both_avail = len(both_slots - blocked) if blocked else both_capacity
 
-        if load["total"] > avail or load["full_time"] > ft_capacity or load["evening"] > eve_capacity:
-            lecturer_violations.append({
+        if load["full_time"] > 0 and load["evening"] > 0:
+            avail = lec_both_avail
+        elif load["evening"] > 0:
+            avail = lec_eve_avail
+        else:
+            avail = lec_ft_avail
+
+        deficit = max(
+            0,
+            load["total"] - avail,
+            load["full_time"] - lec_ft_avail,
+            load["evening"] - lec_eve_avail,
+        )
+        if deficit > 0:
+            v_entry: Dict[str, Any] = {
                 "lecturer": lec,
                 "demand_periods": load["total"],
                 "full_time_periods": load["full_time"],
                 "evening_periods": load["evening"],
                 "available_periods": avail,
-            })
+                "deficit_periods": deficit,
+            }
+            if blocked:
+                v_entry["blocked_periods_count"] = len(both_slots & blocked)
+                v_entry["rule_ids"] = list(lec_blocking_rule_ids.get(lec_norm, []))
+                finding = {
+                    "code": "time_window_capacity_deficit",
+                    "severity": "error",
+                    "target_type": "lecturer",
+                    "target_id": lec,
+                    "rule_ids": v_entry["rule_ids"],
+                    "demand_periods": load["total"],
+                    "available_periods": avail,
+                    "deficit_periods": deficit,
+                    "message": (
+                        f"Lecturer '{lec}' has {load['total']} required weekly periods, "
+                        f"but only {avail} allowed periods remain after hard time_window_rule "
+                        f"{v_entry['rule_ids']} (deficit: {deficit} period(s))."
+                    ),
+                }
+                capacity_deficit_findings.append(finding)
+                entity_findings.append(finding)
+            lecturer_violations.append(v_entry)
 
-    # 2. Cohort Capacity Check
-    cohort_loads: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"full_time": 0, "evening": 0, "total": 0})
+    # 2. Cohort Capacity Check (accounting for hard time_window_rule blocks)
+    cohort_loads: Dict[str, Dict[str, int]] = defaultdict(
+        lambda: {"full_time": 0, "evening": 0, "total": 0, "primary_ft": 0, "primary_eve": 0, "primary_total": 0}
+    )
     for s in sessions:
         dur = s["durationPeriods"]
         stream_key = "evening" if s["isEveningStream"] else "full_time"
-        for coh in s.get("targetCohorts", []):
+        prim_key = "primary_eve" if s["isEveningStream"] else "primary_ft"
+        cohs = s.get("targetCohorts", [])
+        for idx_c, coh in enumerate(cohs):
             cohort_loads[coh][stream_key] += dur
             cohort_loads[coh]["total"] += dur
+            if idx_c == 0:
+                cohort_loads[coh][prim_key] += dur
+                cohort_loads[coh]["primary_total"] += dur
 
     cohort_violations: List[Dict[str, Any]] = []
     for coh, load in sorted(cohort_loads.items()):
-        if load["full_time"] > 0 and load["evening"] > 0:
-            avail = both_capacity
-        elif load["evening"] > 0:
-            avail = eve_capacity
-        else:
-            avail = ft_capacity
+        coh_norm = coh.strip().lower()
+        shared_blocked = coh_shared_blocked_slots.get(coh_norm, set())
+        prim_blocked = shared_blocked | coh_primary_blocked_slots.get(coh_norm, set())
 
-        if load["total"] > avail or load["full_time"] > ft_capacity or load["evening"] > eve_capacity:
-            cohort_violations.append({
+        coh_ft_avail = len(ft_slots - shared_blocked) if shared_blocked else ft_capacity
+        coh_eve_avail = len(eve_slots - shared_blocked) if shared_blocked else eve_capacity
+        coh_both_avail = len(both_slots - shared_blocked) if shared_blocked else both_capacity
+
+        if load["full_time"] > 0 and load["evening"] > 0:
+            avail = coh_both_avail
+        elif load["evening"] > 0:
+            avail = coh_eve_avail
+        else:
+            avail = coh_ft_avail
+
+        deficit_all = max(
+            0,
+            load["total"] - avail,
+            load["full_time"] - coh_ft_avail,
+            load["evening"] - coh_eve_avail,
+        )
+
+        # Also check primary-only cohort rules (include_shared_sessions=False)
+        deficit_prim = 0
+        prim_avail = avail
+        if coh_primary_blocked_slots.get(coh_norm):
+            p_ft_avail = len(ft_slots - prim_blocked)
+            p_eve_avail = len(eve_slots - prim_blocked)
+            p_both_avail = len(both_slots - prim_blocked)
+            if load["primary_ft"] > 0 and load["primary_eve"] > 0:
+                prim_avail = p_both_avail
+            elif load["primary_eve"] > 0:
+                prim_avail = p_eve_avail
+            else:
+                prim_avail = p_ft_avail
+            deficit_prim = max(
+                0,
+                load["primary_total"] - prim_avail,
+                load["primary_ft"] - p_ft_avail,
+                load["primary_eve"] - p_eve_avail,
+            )
+
+        deficit = max(deficit_all, deficit_prim)
+        if deficit > 0:
+            eff_demand = load["total"] if deficit_all >= deficit_prim else load["primary_total"]
+            eff_avail = avail if deficit_all >= deficit_prim else prim_avail
+            v_entry = {
                 "cohort": coh,
-                "demand_periods": load["total"],
+                "demand_periods": eff_demand,
                 "full_time_periods": load["full_time"],
                 "evening_periods": load["evening"],
-                "available_periods": avail,
-            })
+                "available_periods": eff_avail,
+                "deficit_periods": deficit,
+            }
+            if prim_blocked:
+                v_entry["blocked_periods_count"] = len(both_slots & prim_blocked)
+                v_entry["rule_ids"] = list(coh_blocking_rule_ids.get(coh_norm, []))
+                finding = {
+                    "code": "time_window_capacity_deficit",
+                    "severity": "error",
+                    "target_type": "cohort",
+                    "target_id": coh,
+                    "rule_ids": v_entry["rule_ids"],
+                    "demand_periods": eff_demand,
+                    "available_periods": eff_avail,
+                    "deficit_periods": deficit,
+                    "message": (
+                        f"Cohort '{coh}' has {eff_demand} required weekly periods, "
+                        f"but only {eff_avail} allowed periods remain after hard time_window_rule "
+                        f"{v_entry['rule_ids']} (deficit: {deficit} period(s))."
+                    ),
+                }
+                capacity_deficit_findings.append(finding)
+                entity_findings.append(finding)
+            cohort_violations.append(v_entry)
+
+    # Helper for remaining stream periods on a venue accounting for hard venue time_window_rules
+    def _venue_stream_periods(vid: int | str, is_eve: bool) -> int:
+        base_slots = eve_slots if is_eve else ft_slots
+        v_blocked = rule_index.venue_blocked_slots.get(vid)
+        if not v_blocked:
+            return len(base_slots)
+        return len(base_slots - v_blocked)
 
     # 3. Venue Category Capacity Check (per requiredVenueCategory, per stream)
     cat_stream_demand: Dict[Tuple[str, bool], int] = defaultdict(int)
@@ -375,10 +591,13 @@ def run_preflight_checks(
             required_category=cat,
             venues=venues,
             schema=schema,
-            include_fallbacks=include_fallback_venues
+            include_fallbacks=include_fallback_venues,
         )
         stream_periods = eve_capacity if is_eve else ft_capacity
-        total_capacity = len(compat_venues) * stream_periods
+        if rule_index.venue_blocked_slots:
+            total_capacity = sum(_venue_stream_periods(vid, is_eve) for vid in compat_venues)
+        else:
+            total_capacity = len(compat_venues) * stream_periods
         entry = {
             "category": cat,
             "stream": "evening" if is_eve else "full_time",
@@ -391,6 +610,25 @@ def run_preflight_checks(
         venue_category_utilization.append(entry)
         if demand > total_capacity:
             venue_category_violations.append(entry)
+            if rule_index.hard_venue_time_rules:
+                deficit = demand - total_capacity
+                finding = {
+                    "code": "time_window_capacity_deficit",
+                    "severity": "error",
+                    "target_type": "venue",
+                    "target_id": cat,
+                    "rule_ids": [r.id for r in rule_index.hard_venue_time_rules],
+                    "demand_periods": demand,
+                    "available_periods": total_capacity,
+                    "deficit_periods": deficit,
+                    "message": (
+                        f"Venue category '{cat}' ({entry['stream']}) requires {demand}p, "
+                        f"but only {total_capacity}p remain after hard venue time_window_rule(s) "
+                        f"(deficit: {deficit} period(s))."
+                    ),
+                }
+                capacity_deficit_findings.append(finding)
+                entity_findings.append(finding)
 
     # 4. Restricted Sub-Pool Capacity Check (for hard-locked specialized lab/workshop pools)
     subpool_violations: List[Dict[str, Any]] = []
@@ -407,13 +645,18 @@ def run_preflight_checks(
                 schema=schema,
                 affinity_config=affinity_config,
                 include_fallbacks=include_fallback_venues,
+                cohorts_meta=cohorts_meta,
+                rule_index=rule_index,
             )
             pool_key = (cat, s["isEveningStream"], tuple(sorted(vids, key=str)))
             pool_demand[pool_key] += s["durationPeriods"]
 
         for (cat, is_eve, pool_vids), demand in sorted(pool_demand.items(), key=lambda x: str(x[0])):
             stream_periods = eve_capacity if is_eve else ft_capacity
-            cap = len(pool_vids) * stream_periods
+            if rule_index.venue_blocked_slots:
+                cap = sum(_venue_stream_periods(vid, is_eve) for vid in pool_vids)
+            else:
+                cap = len(pool_vids) * stream_periods
             if demand > cap:
                 subpool_violations.append({
                     "category": cat,
@@ -423,11 +666,208 @@ def run_preflight_checks(
                     "capacity_periods": cap,
                 })
 
+    # 5. Entity-Rule Specific Preflight Diagnostics
+    # 5a. Tag-existence check across loaded venues
+    all_venue_tags: Set[str] = set()
+    for v in venues:
+        all_venue_tags.update(get_venue_tags(v))
+
+    for rule in rule_index.enabled_rules:
+        if not isinstance(rule, VenueTagRule):
+            continue
+        missing = [t for t in rule.tags if t not in all_venue_tags]
+        if not missing:
+            continue
+        if rule.mode == "hard":
+            is_blocking = (rule.match == "all") or (len(missing) == len(rule.tags))
+            finding = {
+                "code": "missing_tag_metadata",
+                "severity": "error" if is_blocking else "warning",
+                "rule_id": rule.id,
+                "rule_type": rule.rule_type,
+                "target_type": rule.target_type,
+                "target_id": rule.target_id,
+                "missing_tags": missing,
+                "message": (
+                    f"Hard venue_tag_rule '{rule.id}' for {rule.target_type} '{rule.target_id}' "
+                    f"requires tag(s) {missing}, which appear on 0 loaded venues."
+                ),
+            }
+            missing_tag_findings.append(finding)
+            if is_blocking:
+                entity_findings.append(finding)
+            else:
+                entity_warnings.append(finding)
+        else:
+            warn = {
+                "code": "missing_tag_metadata",
+                "severity": "warning",
+                "rule_id": rule.id,
+                "rule_type": rule.rule_type,
+                "target_type": rule.target_type,
+                "target_id": rule.target_id,
+                "missing_tags": missing,
+                "message": (
+                    f"Soft venue_tag_rule '{rule.id}' for {rule.target_type} '{rule.target_id}' "
+                    f"references tag(s) {missing}, which appear on 0 loaded venues."
+                ),
+            }
+            entity_warnings.append(warn)
+
+    # 5b. Tag-intersection & exclusion check + partial-coverage summary
+    if rule_index.hard_venue_tag_rules or rule_index.hard_venue_exclusion_rules:
+        # Track coverage per (target_type, target_id) across affected sessions
+        target_coverage: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for s in sessions:
+            sid = s["sessionId"]
+            tag_rules = rule_index.session_hard_tag_rules.get(sid, [])
+            excl_rules = rule_index.session_hard_excl_rules.get(sid, [])
+            if not tag_rules and not excl_rules:
+                continue
+
+            compat_vids = get_compatible_venues(
+                required_category=s["requiredVenueCategory"],
+                venues=venues,
+                schema=schema,
+                include_fallbacks=include_fallback_venues,
+                session=s,
+                cohorts_meta=cohorts_meta,
+                rule_index=rule_index,
+            )
+            req_tag = get_session_required_tag(s, schema)
+            s_type = str(s.get("sessionType", "") or "").strip()
+            type_label = req_tag or s_type or str(s.get("requiredVenueCategory", ""))
+            matched_rules = list(tag_rules) + list(excl_rules)
+
+            for r in matched_rules:
+                tkey = (r.target_type, r.target_id)
+                bucket = target_coverage.setdefault(
+                    tkey,
+                    {
+                        "rule_ids": set(),
+                        "covered": [],
+                        "blocked": [],
+                        "covered_types": set(),
+                        "blocked_types": set(),
+                        "blocked_by_type": defaultdict(list),
+                    },
+                )
+                bucket["rule_ids"].add(r.id)
+                if compat_vids:
+                    bucket["covered"].append(sid)
+                    bucket["covered_types"].add(type_label)
+                else:
+                    if sid not in bucket["blocked"]:
+                        bucket["blocked"].append(sid)
+                    bucket["blocked_types"].add(type_label)
+                    if sid not in bucket["blocked_by_type"][type_label]:
+                        bucket["blocked_by_type"][type_label].append(sid)
+
+            if not compat_vids:
+                req_tags_all: List[str] = []
+                if req_tag:
+                    req_tags_all.append(req_tag)
+                for r in tag_rules:
+                    for t in r.tags:
+                        if t not in req_tags_all:
+                            req_tags_all.append(t)
+                excl_vids = [vid for r in excl_rules for vid in r.venue_ids]
+                excl_zones = [z for r in excl_rules for z in r.campus_zones]
+                primary_rule = matched_rules[0]
+                req_desc = " + ".join(req_tags_all) if req_tags_all else s["requiredVenueCategory"]
+                excl_note = ""
+                if excl_vids or excl_zones:
+                    parts = []
+                    if excl_vids:
+                        parts.append(f"excluded venues {excl_vids}")
+                    if excl_zones:
+                        parts.append(f"excluded zones {excl_zones}")
+                    excl_note = f" (with {', '.join(parts)})"
+                finding = {
+                    "code": "zero_compatible_venues",
+                    "severity": "error",
+                    "session_id": sid,
+                    "session_type": s_type,
+                    "required_tag": req_tag,
+                    "required_category": s["requiredVenueCategory"],
+                    "required_tags": req_tags_all,
+                    "excluded_venue_ids": excl_vids,
+                    "excluded_campus_zones": excl_zones,
+                    "rule_ids": [r.id for r in matched_rules],
+                    "target_type": primary_rule.target_type,
+                    "target_id": primary_rule.target_id,
+                    "message": (
+                        f"{primary_rule.target_id} session {sid} ({type_label}) requires {req_desc}"
+                        f"{excl_note}, but 0 venues satisfy all constraints."
+                    ),
+                }
+                zero_compat_findings.append(finding)
+                entity_findings.append(finding)
+
+        for (t_type, t_id), bucket in sorted(target_coverage.items()):
+            if not bucket["blocked"]:
+                continue
+            blocked_by_type_summary = {
+                t_lbl: {
+                    "count": len(sids),
+                    "sample_session_ids": sids[:5],
+                }
+                for t_lbl, sids in sorted(bucket["blocked_by_type"].items())
+            }
+            is_partial = len(bucket["covered"]) > 0
+            summary_entry = {
+                "code": "partial_tag_coverage" if is_partial else "full_tag_blockage",
+                "severity": "error",
+                "target_type": t_type,
+                "target_id": t_id,
+                "rule_ids": sorted(bucket["rule_ids"]),
+                "is_partial_coverage": is_partial,
+                "covered_session_count": len(bucket["covered"]),
+                "blocked_session_count": len(bucket["blocked"]),
+                "covered_session_types": sorted(bucket["covered_types"]),
+                "blocked_session_types": sorted(bucket["blocked_types"]),
+                "blocked_by_type": blocked_by_type_summary,
+                "sample_blocked_session_ids": bucket["blocked"][:10],
+                "message": (
+                    f"{t_type} '{t_id}': {len(bucket['covered'])} session(s) covered "
+                    f"({sorted(bucket['covered_types'])}), but {len(bucket['blocked'])} session(s) "
+                    f"have 0 compatible venues across blocked type(s) {sorted(bucket['blocked_types'])} "
+                    f"(samples: {bucket['blocked'][:5]})."
+                ),
+            }
+            partial_coverage_summaries.append(summary_entry)
+            if is_partial:
+                entity_findings.append(summary_entry)
+
+    # 5c. Per-session time-window domain wipeout check (e.g. session-targeted or multi-period squeeze)
+    if rule_index.hard_session_time_rules:
+        for s in sessions:
+            sid = s["sessionId"]
+            if sid not in rule_index.session_hard_time_rules:
+                continue
+            rem_slots = get_valid_time_slots_for_session(s, schema, rule_index=rule_index)
+            if not rem_slots:
+                r_ids = [r.id for r in rule_index.session_hard_time_rules[sid]]
+                finding = {
+                    "code": "time_window_domain_wipeout",
+                    "severity": "error",
+                    "session_id": sid,
+                    "rule_ids": r_ids,
+                    "message": (
+                        f"Session '{sid}' (duration {s['durationPeriods']}p) has 0 valid time slots "
+                        f"remaining after hard time_window_rule(s) {r_ids}."
+                    ),
+                }
+                entity_findings.append(finding)
+
+    entity_rules_passed = len(entity_findings) == 0
+
     passed = (
         len(lecturer_violations) == 0
         and len(cohort_violations) == 0
         and len(venue_category_violations) == 0
         and len(subpool_violations) == 0
+        and entity_rules_passed
     )
 
     return {
@@ -457,6 +897,17 @@ def run_preflight_checks(
         "subpool_check": {
             "passed": len(subpool_violations) == 0,
             "violations": subpool_violations,
+        },
+        "entity_rules_check": {
+            "passed": entity_rules_passed,
+            "active_hard_rules": len(rule_index.hard_rules),
+            "active_soft_rules": len(rule_index.soft_rules),
+            "findings": entity_findings,
+            "warnings": entity_warnings,
+            "missing_tag_metadata": missing_tag_findings,
+            "zero_compatible_venues": zero_compat_findings,
+            "partial_coverage_summaries": partial_coverage_summaries,
+            "capacity_deficits": capacity_deficit_findings,
         },
     }
 

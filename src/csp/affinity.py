@@ -9,6 +9,7 @@ if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from src.csp.domain import get_compatible_venues, load_json
+from src.csp.rules import EntityRuleIndex
 
 
 SPECIALIZED_HARD_CATEGORIES: Set[str] = {
@@ -232,6 +233,7 @@ def resolve_session_venues_and_tiers(
     affinity_config: Dict[str, Any] | None = None,
     include_fallbacks: bool | None = None,
     cohorts_meta: Dict[str, Dict[str, Any]] | None = None,
+    rule_index: EntityRuleIndex | None = None,
 ) -> Tuple[List[int | str], Dict[int | str, str], Dict[int | str, int]]:
     """
     Resolves the ordered list of compatible venues for `session` along with each venue's
@@ -253,6 +255,7 @@ def resolve_session_venues_and_tiers(
         include_fallbacks=include_fallbacks,
         session=session,
         cohorts_meta=cohorts_meta,
+        rule_index=rule_index,
     )
     base_cat_set = set(base_cat_vids)
     venue_by_id = {v["venueId"]: v for v in venues}

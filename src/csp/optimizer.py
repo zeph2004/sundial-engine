@@ -14,6 +14,7 @@ if __package__ is None or __package__ == "":
 
 from src.csp.affinity import resolve_session_venues_and_tiers
 from src.csp.domain import get_valid_time_slots
+from src.csp.rules import EntityRuleIndex
 
 
 @dataclass
@@ -41,6 +42,8 @@ class SoftObjectiveBreakdown:
     counts_by_rule: Dict[str, int]
     weights_by_rule: Dict[str, float]
     enabled_rules: List[str]
+    entity_rule_soft_breakdown: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    entity_rule_hard_violations: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -50,6 +53,16 @@ class SoftObjectiveBreakdown:
             "countsByRule": dict(self.counts_by_rule),
             "weightsByRule": {k: round(v, 2) for k, v in self.weights_by_rule.items()},
             "enabledRules": list(self.enabled_rules),
+            "entityRulesSoft": {
+                rid: {
+                    **info,
+                    "weight": round(float(info.get("weight", 0.0)), 2),
+                    "raw_penalty": round(float(info.get("raw_penalty", 0.0)), 2),
+                    "penalty": round(float(info.get("penalty", 0.0)), 2),
+                }
+                for rid, info in self.entity_rule_soft_breakdown.items()
+            },
+            "entityRulesHard": dict(self.entity_rule_hard_violations),
         }
 
 
@@ -73,6 +86,59 @@ class OptimizerStats:
     initial_breakdown: SoftObjectiveBreakdown
     final_breakdown: SoftObjectiveBreakdown
 
+    def build_entity_rules_scorecard(self) -> Dict[str, Any]:
+        """Builds the before-and-after entity_rules breakdown for soft and hard rules."""
+        soft_entries: List[Dict[str, Any]] = []
+        init_soft = self.initial_breakdown.entity_rule_soft_breakdown
+        final_soft = self.final_breakdown.entity_rule_soft_breakdown
+        all_soft_ids = list(dict.fromkeys(list(init_soft.keys()) + list(final_soft.keys())))
+        for rid in all_soft_ids:
+            b = init_soft.get(rid) or final_soft[rid]
+            a = final_soft.get(rid) or init_soft[rid]
+            b_pen = float(b.get("penalty", 0.0))
+            a_pen = float(a.get("penalty", 0.0))
+            soft_entries.append(
+                {
+                    "rule_id": rid,
+                    "rule_type": b["rule_type"],
+                    "target_type": b["target_type"],
+                    "target_id": b["target_id"],
+                    "weight": round(float(b["weight"]), 2),
+                    "before_violations": int(b.get("violations", 0)),
+                    "after_violations": int(a.get("violations", 0)),
+                    "before_penalty": round(b_pen, 2),
+                    "after_penalty": round(a_pen, 2),
+                    "delta_penalty": round(a_pen - b_pen, 2),
+                }
+            )
+
+        hard_entries: List[Dict[str, Any]] = []
+        init_hard = self.initial_breakdown.entity_rule_hard_violations
+        final_hard = self.final_breakdown.entity_rule_hard_violations
+        all_hard_ids = list(dict.fromkeys(list(init_hard.keys()) + list(final_hard.keys())))
+        hard_total = 0
+        for rid in all_hard_ids:
+            b = init_hard.get(rid) or final_hard[rid]
+            a = final_hard.get(rid) or init_hard[rid]
+            after_v = int(a.get("violations", 0))
+            hard_total += after_v
+            hard_entries.append(
+                {
+                    "rule_id": rid,
+                    "rule_type": b["rule_type"],
+                    "target_type": b["target_type"],
+                    "target_id": b["target_id"],
+                    "before_violations": int(b.get("violations", 0)),
+                    "after_violations": after_v,
+                }
+            )
+
+        return {
+            "soft": soft_entries,
+            "hard": hard_entries,
+            "hard_total_violations": hard_total,
+        }
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "enabled": self.enabled,
@@ -90,6 +156,7 @@ class OptimizerStats:
             "pairwiseSwapProposals": self.pairwise_swap_proposals,
             "initialBreakdown": self.initial_breakdown.to_dict(),
             "finalBreakdown": self.final_breakdown.to_dict(),
+            "entity_rules": self.build_entity_rules_scorecard(),
         }
 
 
@@ -218,12 +285,22 @@ class SoftConstraintEngine:
         affinity_config: Optional[Dict[str, Any]] = None,
         include_fallback_venues: bool = False,
         cohorts_meta: Optional[Dict[str, Dict[str, Any]]] = None,
+        rule_index: Optional[EntityRuleIndex] = None,
     ) -> None:
         self.sessions = sessions
         self.venues = venues
         self.schema = schema
         self.cohorts_meta = cohorts_meta or {}
         self.session_by_id: Dict[str, Dict[str, Any]] = {s["sessionId"]: s for s in sessions}
+        self.rule_index: EntityRuleIndex = (
+            rule_index
+            if rule_index is not None
+            else EntityRuleIndex.from_schema(schema, sessions=sessions, venues=venues)
+        )
+        self.has_soft_entity_rules: bool = self.rule_index.has_soft_rules
+        self.session_soft_entity_rules = self.rule_index.session_soft_rules
+        self.session_soft_venue_entity_rules = self.rule_index.session_soft_venue_rules
+        self.venue_soft_time_entity_rules = self.rule_index.venue_soft_time_rules
 
         grid = schema["calendar_grid"]
         self.active_days: List[str] = list(grid["active_days"])
@@ -702,6 +779,37 @@ class SoftConstraintEngine:
             new_mask, day_idx, lecturer_id
         ) - self.lecturer_day_cost(old_mask, day_idx, lecturer_id)
 
+    def entity_rule_session_cost(
+        self,
+        sid: str,
+        day_idx: int,
+        dur: int,
+        vid: int | str,
+        day_local_mask: int,
+    ) -> float:
+        """
+        O(1) evaluation of all active soft entity_rules applying to `(sid, day_idx, vid)`.
+        Only touches pre-indexed rules matching `sid` (or `vid` for venue time-window rules).
+        """
+        cost = 0.0
+        s_rules = self.session_soft_entity_rules.get(sid)
+        if s_rules:
+            for c_rule in s_rules:
+                if c_rule.weight == 0.0:
+                    continue
+                raw, _ = c_rule.evaluate_raw(day_idx, dur, vid, day_local_mask)
+                if raw > 0.0:
+                    cost += c_rule.weight * raw
+        v_rules = self.venue_soft_time_entity_rules.get(vid)
+        if v_rules:
+            for c_rule in v_rules:
+                if c_rule.weight == 0.0:
+                    continue
+                raw, _ = c_rule.evaluate_raw(day_idx, dur, vid, day_local_mask)
+                if raw > 0.0:
+                    cost += c_rule.weight * raw
+        return cost
+
     def session_placement_cost(
         self,
         sid: str,
@@ -717,6 +825,8 @@ class SoftConstraintEngine:
           - `prefer_shared_practicals_on_saturday`
           - `minimize_evening_twilight`
           - `prefer_exact_module_venue`
+          - `prefer_home_zone`
+          - active soft `entity_rules` (O(1) pre-indexed)
           - plus any registered custom session rules.
         """
         dur = self.session_duration[sid]
@@ -748,6 +858,9 @@ class SoftConstraintEngine:
                 vz = self.venue_zone_lower.get(vid, "")
                 if vz and vz not in hz:
                     cost += self.w_home_zone
+
+        if self.has_soft_entity_rules:
+            cost += self.entity_rule_session_cost(sid, day_idx, dur, vid, day_local_mask)
 
         if self.custom_session_rules:
             day_str = self.active_days[day_idx]
@@ -798,6 +911,20 @@ class SoftConstraintEngine:
         cohort_day_masks: Dict[Tuple[str, int], int] = defaultdict(int)
         lecturer_day_masks: Dict[Tuple[str, int], int] = defaultdict(int)
         group_day_intervals: Dict[Tuple[Tuple[str, str, str], int], List[Tuple[int, int]]] = defaultdict(list)
+
+        entity_soft_breakdown: Dict[str, Dict[str, Any]] = {}
+        if self.has_soft_entity_rules:
+            for c_rule in self.rule_index.compiled_soft_rules:
+                entity_soft_breakdown[c_rule.rule_id] = {
+                    "rule_id": c_rule.rule_id,
+                    "rule_type": c_rule.rule_type,
+                    "target_type": c_rule.target_type,
+                    "target_id": c_rule.target_id,
+                    "weight": c_rule.weight,
+                    "violations": 0,
+                    "raw_penalty": 0.0,
+                    "penalty": 0.0,
+                }
 
         for s in self.sessions:
             sid = s["sessionId"]
@@ -854,6 +981,27 @@ class SoftConstraintEngine:
                 if val > 0.0:
                     raw_by_rule[cname] += val
                     counts_by_rule[cname] += 1
+
+            # Active soft entity_rules
+            if self.has_soft_entity_rules:
+                s_erules = self.session_soft_entity_rules.get(sid)
+                if s_erules:
+                    for c_rule in s_erules:
+                        raw_e, v_cnt = c_rule.evaluate_raw(d_idx, dur, vid, local_mask)
+                        if raw_e > 0.0 or v_cnt > 0:
+                            entry = entity_soft_breakdown[c_rule.rule_id]
+                            entry["violations"] += v_cnt
+                            entry["raw_penalty"] += raw_e
+                            entry["penalty"] += c_rule.weight * raw_e
+                v_erules = self.venue_soft_time_entity_rules.get(vid)
+                if v_erules:
+                    for c_rule in v_erules:
+                        raw_e, v_cnt = c_rule.evaluate_raw(d_idx, dur, vid, local_mask)
+                        if raw_e > 0.0 or v_cnt > 0:
+                            entry = entity_soft_breakdown[c_rule.rule_id]
+                            entry["violations"] += v_cnt
+                            entry["raw_penalty"] += raw_e
+                            entry["penalty"] += c_rule.weight * raw_e
 
         # 5. minimize_cohort_idle_gaps & 6a. cohort weekly workload balance
         for c in self.all_cohorts:
@@ -913,6 +1061,23 @@ class SoftConstraintEngine:
             weighted_by_rule[rname] = w_val
             total_obj += w_val
 
+        for entry in entity_soft_breakdown.values():
+            total_obj += float(entry["penalty"])
+
+        entity_hard_violations: Dict[str, Dict[str, Any]] = {}
+        if self.rule_index.has_hard_rules:
+            hard_audit = self.rule_index.audit_hard_rule_violations(
+                self.sessions, assignments, self.venues
+            )
+            for item in hard_audit["per_rule"]:
+                entity_hard_violations[item["rule_id"]] = {
+                    "rule_id": item["rule_id"],
+                    "rule_type": item["rule_type"],
+                    "target_type": item["target_type"],
+                    "target_id": item["target_id"],
+                    "violations": int(item["violations"]),
+                }
+
         return SoftObjectiveBreakdown(
             total_objective=total_obj,
             weighted_by_rule=weighted_by_rule,
@@ -920,6 +1085,8 @@ class SoftConstraintEngine:
             counts_by_rule=counts_by_rule,
             weights_by_rule=weights_by_rule,
             enabled_rules=enabled_rules,
+            entity_rule_soft_breakdown=entity_soft_breakdown,
+            entity_rule_hard_violations=entity_hard_violations,
         )
 
 
@@ -977,6 +1144,28 @@ class SimulatedAnnealingOptimizer:
             if sid in initial_assignments
         }
 
+        self.rule_index: EntityRuleIndex = EntityRuleIndex.from_schema(
+            schema=schema, sessions=sessions, venues=venues
+        )
+        self.has_hard_entity_rules: bool = self.rule_index.has_hard_rules
+        self.venue_blocked_108: Dict[int | str, int] = {
+            v["venueId"]: self.rule_index.venue_blocked_mask.get(v["venueId"], 0)
+            for v in venues
+        }
+        self.session_blocked_108: Dict[str, int] = self.rule_index.session_blocked_mask
+
+        if self.has_hard_entity_rules and self.rule_index.session_allowed_venue_ids:
+            self.compatible_venues = {
+                sid: [
+                    vid
+                    for vid in vids
+                    if self.rule_index.is_venue_id_allowed_for_sid(sid, vid)
+                ]
+                for sid, vids in compatible_venues.items()
+            }
+        else:
+            self.compatible_venues = compatible_venues
+
         self.engine = SoftConstraintEngine(
             sessions=sessions,
             venues=venues,
@@ -984,6 +1173,7 @@ class SimulatedAnnealingOptimizer:
             venue_tier_label=venue_tier_label,
             affinity_config=affinity_config,
             cohorts_meta=self.cohorts_meta,
+            rule_index=self.rule_index,
         )
 
         self.active_days = self.engine.active_days
@@ -1086,11 +1276,33 @@ class SimulatedAnnealingOptimizer:
             allows_saturday = any(c in self.condition1_saturday_cohorts for c in cohs) or (
                 initial_assignments.get(sid, ("", 0, ""))[0] == "SATURDAY"
             )
+            b_mask = self.session_blocked_108.get(sid, 0)
+            if b_mask:
+                wk_slots = tuple(
+                    slot for slot in weekday_slots_cache[(is_eve, dur)] if (b_mask & slot[2]) == 0
+                )
+                all_slots = tuple(
+                    slot
+                    for slot in (
+                        valid_slots_cache[(is_eve, dur)]
+                        if allows_saturday
+                        else weekday_slots_cache[(is_eve, dur)]
+                    )
+                    if (b_mask & slot[2]) == 0
+                )
+                allows_saturday = allows_saturday and any(
+                    slot[0] == self.saturday_idx for slot in all_slots
+                )
+                self.var_weekday_slots[sid] = wk_slots
+                self.var_valid_slots[sid] = all_slots
+            else:
+                self.var_weekday_slots[sid] = weekday_slots_cache[(is_eve, dur)]
+                self.var_valid_slots[sid] = (
+                    valid_slots_cache[(is_eve, dur)]
+                    if allows_saturday
+                    else weekday_slots_cache[(is_eve, dur)]
+                )
             self.var_allows_saturday[sid] = allows_saturday
-            self.var_weekday_slots[sid] = weekday_slots_cache[(is_eve, dur)]
-            self.var_valid_slots[sid] = (
-                valid_slots_cache[(is_eve, dur)] if allows_saturday else weekday_slots_cache[(is_eve, dur)]
-            )
 
             if sid not in self.pinned_session_ids:
                 self.sids_by_stream_dur[(is_eve, dur)].append(sid)
@@ -1242,8 +1454,11 @@ class SimulatedAnnealingOptimizer:
         start_p: int,
         g_mask: int,
         ignore_sid: Optional[str] = None,
+        l_mask: Optional[int] = None,
     ) -> Optional[int | str]:
         dur = self.var_duration[sid]
+        if l_mask is None:
+            l_mask = self.local_mask_lut[(start_p, dur)]
         end_excl = start_p + dur
         forced_vid: Optional[int | str] = None
         for peer in self.same_module_peers[sid]:
@@ -1278,10 +1493,16 @@ class SimulatedAnnealingOptimizer:
                     elif required_zone != nb_zone:
                         return None
 
+        v_busy = self.venue_busy_108
+        v_blocked = self.venue_blocked_108
         if forced_vid is not None:
             if (
                 forced_vid in self.compatible_venues[sid]
-                and (self.venue_busy_108[forced_vid] & g_mask) == 0
+                and ((v_busy[forced_vid] | v_blocked[forced_vid]) & g_mask) == 0
+                and (
+                    not self.has_hard_entity_rules
+                    or self.rule_index.is_placement_mask_allowed_for_sid(sid, g_mask, forced_vid)
+                )
                 and (
                     required_zone is None
                     or not self.venue_zone.get(forced_vid, "")
@@ -1292,17 +1513,39 @@ class SimulatedAnnealingOptimizer:
             return None
 
         if required_zone is None:
-            return self._find_best_free_venue(sid, g_mask)
+            return self._find_best_free_venue(sid, g_mask, d_idx=d_idx, l_mask=l_mask)
 
-        v_busy = self.venue_busy_108
+        needs_scoring = bool(
+            (self.engine.w_home_zone > 0.0 and self.engine.session_home_zones.get(sid))
+            or (
+                self.engine.has_soft_entity_rules
+                and (
+                    sid in self.engine.session_soft_venue_entity_rules
+                    or bool(self.engine.venue_soft_time_entity_rules)
+                )
+            )
+        )
+        best_vid: Optional[int | str] = None
+        best_pen: float = float("inf")
         for vid in self.compatible_venues[sid]:
-            if (v_busy[vid] & g_mask) != 0:
+            if ((v_busy[vid] | v_blocked[vid]) & g_mask) != 0:
+                continue
+            if self.has_hard_entity_rules and not self.rule_index.is_placement_mask_allowed_for_sid(
+                sid, g_mask, vid
+            ):
                 continue
             vz = self.venue_zone.get(vid, "")
             if vz and vz != required_zone:
                 continue
-            return vid
-        return None
+            if not needs_scoring:
+                return vid
+            pen = self._venue_unary_penalty(sid, vid, d_idx=d_idx, l_mask=l_mask)
+            if pen < best_pen:
+                best_pen = pen
+                best_vid = vid
+                if pen == 0.0:
+                    break
+        return best_vid
 
     def _export_current_assignments(self) -> Dict[str, Tuple[str, int, int | str]]:
         days = self.active_days
@@ -1349,13 +1592,15 @@ class SimulatedAnnealingOptimizer:
         upgrades = 0
         for sid in self.movable_sids:
             d_idx, start_p, old_vid, g_mask, l_mask = self.state[sid]
-            old_pen = self._venue_unary_penalty(sid, old_vid)
+            old_pen = self._venue_unary_penalty(sid, old_vid, d_idx=d_idx, l_mask=l_mask)
             if old_pen <= 0.0:
                 continue
             self.venue_busy_108[old_vid] &= ~g_mask
-            best_vid = self._find_best_free_venue_no_hop(sid, d_idx, start_p, g_mask)
+            best_vid = self._find_best_free_venue_no_hop(
+                sid, d_idx, start_p, g_mask, l_mask=l_mask
+            )
             if best_vid is not None and best_vid != old_vid:
-                new_pen = self._venue_unary_penalty(sid, best_vid)
+                new_pen = self._venue_unary_penalty(sid, best_vid, d_idx=d_idx, l_mask=l_mask)
                 if new_pen < old_pen:
                     self.venue_busy_108[best_vid] |= g_mask
                     new_sc = self.engine.session_placement_cost(sid, d_idx, start_p, best_vid, l_mask)
@@ -1367,34 +1612,77 @@ class SimulatedAnnealingOptimizer:
             self.venue_busy_108[old_vid] |= g_mask
         return upgrades
 
-    def _venue_unary_penalty(self, sid: str, vid: int | str) -> float:
-        pen = self.engine.w_venue_tier * self.engine.session_venue_raw_penalty[sid].get(vid, 0.0) * float(self.var_duration[sid])
+    def _venue_unary_penalty(
+        self,
+        sid: str,
+        vid: int | str,
+        d_idx: Optional[int] = None,
+        l_mask: Optional[int] = None,
+    ) -> float:
+        dur = self.var_duration[sid]
+        pen = self.engine.w_venue_tier * self.engine.session_venue_raw_penalty[sid].get(vid, 0.0) * float(dur)
         if self.engine.w_home_zone > 0.0:
             hz = self.engine.session_home_zones.get(sid)
             if hz:
                 vz = self.engine.venue_zone_lower.get(vid, "")
                 if vz and vz not in hz:
                     pen += self.engine.w_home_zone
+        if self.engine.has_soft_entity_rules:
+            sv_rules = self.engine.session_soft_venue_entity_rules.get(sid)
+            if sv_rules:
+                for c_rule in sv_rules:
+                    if c_rule.weight == 0.0:
+                        continue
+                    raw, _ = c_rule.evaluate_raw(d_idx or 0, dur, vid, l_mask or 0)
+                    if raw > 0.0:
+                        pen += c_rule.weight * raw
+            if d_idx is not None and l_mask is not None:
+                vt_rules = self.engine.venue_soft_time_entity_rules.get(vid)
+                if vt_rules:
+                    for c_rule in vt_rules:
+                        if c_rule.weight == 0.0:
+                            continue
+                        raw, _ = c_rule.evaluate_raw(d_idx, dur, vid, l_mask)
+                        if raw > 0.0:
+                            pen += c_rule.weight * raw
         return pen
 
-    def _find_best_free_venue(self, sid: str, g_mask: int) -> Optional[int | str]:
+    def _find_best_free_venue(
+        self,
+        sid: str,
+        g_mask: int,
+        d_idx: Optional[int] = None,
+        l_mask: Optional[int] = None,
+    ) -> Optional[int | str]:
         """
-        Returns the lowest-penalty compatible venue for `sid` (considering both
-        venue affinity tier and cohort home zone) that is completely free during `g_mask`.
+        Returns the lowest-penalty compatible venue for `sid` (considering venue affinity tier,
+        cohort home zone, and active soft entity venue rules) that is completely free and
+        allowed by the shared hard-constraint predicate during `g_mask`.
         """
         v_busy = self.venue_busy_108
-        if self.engine.w_home_zone <= 0.0 or not self.engine.session_home_zones.get(sid):
+        v_blocked = self.venue_blocked_108
+        has_soft_venue_scoring = bool(
+            (self.engine.w_home_zone > 0.0 and self.engine.session_home_zones.get(sid))
+            or (
+                self.engine.has_soft_entity_rules
+                and (
+                    sid in self.engine.session_soft_venue_entity_rules
+                    or (d_idx is not None and bool(self.engine.venue_soft_time_entity_rules))
+                )
+            )
+        )
+        if not has_soft_venue_scoring:
             for vid in self.compatible_venues[sid]:
-                if (v_busy[vid] & g_mask) == 0:
+                if ((v_busy[vid] | v_blocked[vid]) & g_mask) == 0:
                     return vid
             return None
 
         best_vid: Optional[int | str] = None
         best_pen: float = float("inf")
         for vid in self.compatible_venues[sid]:
-            if (v_busy[vid] & g_mask) != 0:
+            if ((v_busy[vid] | v_blocked[vid]) & g_mask) != 0:
                 continue
-            pen = self._venue_unary_penalty(sid, vid)
+            pen = self._venue_unary_penalty(sid, vid, d_idx=d_idx, l_mask=l_mask)
             if pen < best_pen:
                 best_pen = pen
                 best_vid = vid
@@ -1420,11 +1708,19 @@ class SimulatedAnnealingOptimizer:
         old_d_idx, old_start_p, old_vid, old_g_mask, old_l_mask = self.state[sid]
         new_d_idx, new_start_p, new_g_mask, new_l_mask = target_slot
 
+        # Shared hard-constraint predicate check for target time slot
+        if self.has_hard_entity_rules and not self.rule_index.is_time_mask_allowed_for_sid(
+            sid, new_g_mask
+        ):
+            return False, 0.0
+
         if new_d_idx == old_d_idx and new_start_p == old_start_p:
-            # Same time slot: check if a strictly better affinity or home-zone venue is now free
-            if self._venue_unary_penalty(sid, old_vid) <= 0.0:
+            # Same time slot: check if a strictly better affinity, home-zone, or entity-rule venue is now free
+            if self._venue_unary_penalty(sid, old_vid, d_idx=new_d_idx, l_mask=new_l_mask) <= 0.0:
                 return False, 0.0
-            new_vid = self._find_best_free_venue_no_hop(sid, new_d_idx, new_start_p, new_g_mask)
+            new_vid = self._find_best_free_venue_no_hop(
+                sid, new_d_idx, new_start_p, new_g_mask, l_mask=new_l_mask
+            )
             if new_vid is None or new_vid == old_vid:
                 return False, 0.0
             new_sc = self.engine.session_placement_cost(sid, new_d_idx, new_start_p, new_vid, new_l_mask)
@@ -1456,7 +1752,9 @@ class SimulatedAnnealingOptimizer:
         # 2. Hard Constraint Check: Find best available compatible venue at new_g_mask (no venue hopping)
         # Temporarily clear old_vid's busy bits so old_vid itself can be reused if new_d_idx == old_d_idx
         self.venue_busy_108[old_vid] &= ~old_g_mask
-        new_vid = self._find_best_free_venue_no_hop(sid, new_d_idx, new_start_p, new_g_mask)
+        new_vid = self._find_best_free_venue_no_hop(
+            sid, new_d_idx, new_start_p, new_g_mask, l_mask=new_l_mask
+        )
         if new_vid is None:
             self.venue_busy_108[old_vid] |= old_g_mask
             return False, 0.0
@@ -1641,13 +1939,18 @@ class SimulatedAnnealingOptimizer:
         if da == db and spa == spb:
             return False, 0.0
 
-        # Ensure target time slots are unary-valid for both sessions and respect Saturday policy
+        # Ensure target time slots are unary-valid for both sessions and respect Saturday & hard entity rules
         if self.var_is_evening[sid_a] != self.var_is_evening[sid_b]:
             return False, 0.0
         if db == self.saturday_idx and not self.var_allows_saturday[sid_a]:
             return False, 0.0
         if da == self.saturday_idx and not self.var_allows_saturday[sid_b]:
             return False, 0.0
+        if self.has_hard_entity_rules:
+            if not self.rule_index.is_time_mask_allowed_for_sid(sid_a, gmb):
+                return False, 0.0
+            if not self.rule_index.is_time_mask_allowed_for_sid(sid_b, gma):
+                return False, 0.0
 
         lecs_a = self.var_lecturers[sid_a]
         cohs_a = self.var_cohorts[sid_a]
@@ -1694,12 +1997,16 @@ class SimulatedAnnealingOptimizer:
         new_vida: Optional[int | str] = None
         new_vidb: Optional[int | str] = None
         if feasible:
-            new_vida = self._find_best_free_venue_no_hop(sid_a, db, spb, gmb, ignore_sid=sid_b)
+            new_vida = self._find_best_free_venue_no_hop(
+                sid_a, db, spb, gmb, ignore_sid=sid_b, l_mask=lmb
+            )
             if new_vida is None:
                 feasible = False
             else:
                 self.venue_busy_108[new_vida] |= gmb
-                new_vidb = self._find_best_free_venue_no_hop(sid_b, da, spa, gma, ignore_sid=sid_a)
+                new_vidb = self._find_best_free_venue_no_hop(
+                    sid_b, da, spa, gma, ignore_sid=sid_a, l_mask=lma
+                )
                 self.venue_busy_108[new_vida] &= ~gmb
                 if new_vidb is None:
                     feasible = False
@@ -2064,14 +2371,18 @@ class SimulatedAnnealingOptimizer:
                     sid = penalized_sids[rng.randrange(len(penalized_sids))]
                     # When guided, prefer Monday-Friday slots 85% of the time
                     wk_slots = self.var_weekday_slots[sid]
+                    v_slots = self.var_valid_slots[sid]
+                    if not v_slots:
+                        continue
                     if wk_slots and rng.random() < 0.85:
                         target_slot = wk_slots[rng.randrange(len(wk_slots))]
                     else:
-                        v_slots = self.var_valid_slots[sid]
                         target_slot = v_slots[rng.randrange(len(v_slots))]
                 else:
                     sid = movable_sids[rng.randrange(len(movable_sids))]
                     v_slots = self.var_valid_slots[sid]
+                    if not v_slots:
+                        continue
                     target_slot = v_slots[rng.randrange(len(v_slots))]
 
                 accepted, delta_e = self._try_single_session_move(sid, target_slot, temperature, rng)
