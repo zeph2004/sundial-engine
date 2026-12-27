@@ -12,6 +12,7 @@ from src.api.auth import require_admin
 from src.api.state import AppStateManager, validate_schema_config
 from src.csp.domain import build_domains
 from src.csp.optimizer import SimulatedAnnealingOptimizer
+from src.csp.rules import migrate_config
 from src.csp.solver import TimetableCSPSolver, verify_solution
 
 router = APIRouter(tags=["Solver & Optimization"])
@@ -155,7 +156,7 @@ def solve_active_timetable(
     body = payload or SolveRequest()
 
     active_schema = (
-        body.schema_override
+        migrate_config(body.schema_override)
         if body.schema_override is not None
         else manager.state["schema"]
     )
@@ -259,6 +260,7 @@ def solve_active_timetable(
         + verification["venue_double_bookings"]
         + verification.get("venue_hopping_violations", 0)
         + verification.get("zone_switch_violations", 0)
+        + verification.get("entity_rule_violations", 0)
     )
 
     # 5. Condition 1 Saturday Overflow Explanations

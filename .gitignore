@@ -15,13 +15,21 @@ node_modules/
 dist/
 *.tsbuildinfo
 
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+
 # OS / Editor
 .DS_Store
+Icon?
 .vscode/
 *.swp
 *.tmp
 *.log
 
 # Runtime state & uploads
+data/revisions/
 data/uploads/
+data/runtime_state.json
 data/processed/app_state.json

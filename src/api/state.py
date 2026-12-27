@@ -21,6 +21,7 @@ from src.csp.domain import (
     run_preflight_checks,
 )
 from src.csp.optimizer import SimulatedAnnealingOptimizer
+from src.csp.rules import migrate_config, validate_entity_rules_errors
 from src.csp.solver import TimetableCSPSolver, verify_solution
 
 DEFAULT_BRANDING: Dict[str, Any] = {
@@ -193,6 +194,10 @@ def validate_schema_config(schema_cfg: Any) -> List[str]:
                             continue
                         _validate_rule_entry(f"session_chunking.by_type.{stype}", rule)
 
+    # 7. entity_rules (schema v2 parameterized rule primitives)
+    if "entity_rules" in schema_cfg and schema_cfg["entity_rules"] is not None:
+        errors.extend(validate_entity_rules_errors(schema_cfg["entity_rules"], schema=schema_cfg))
+
     return errors
 
 
@@ -256,7 +261,7 @@ class AppStateManager:
         csp_sessions_path = self.root / "data" / "raw" / "atc" / "atc-csp-sessions.json"
         view_bundle_path = self.root / "data" / "processed" / "timetable_view_data.json"
 
-        schema = load_json(schema_path)
+        schema = migrate_config(load_json(schema_path))
         dataset = load_json(dataset_path)
         csp_raw = load_json(csp_sessions_path)
         venues = dataset["venues"]
@@ -439,6 +444,11 @@ class AppStateManager:
             dirty = True
         schema = self.state.get("schema")
         if isinstance(schema, dict):
+            migrated_schema = migrate_config(schema)
+            if migrated_schema != schema:
+                self.state["schema"] = migrated_schema
+                schema = migrated_schema
+                dirty = True
             default_schema_path = self.root / "configs" / "institution_schema.json"
             default_schema = load_json(default_schema_path) if default_schema_path.exists() else {}
             if "session_chunking" not in schema and "session_chunking" in default_schema:
@@ -553,16 +563,17 @@ class AppStateManager:
             return None
 
     def replace_schema(self, new_schema: Dict[str, Any]) -> Dict[str, Any]:
-        errors = validate_schema_config(new_schema)
+        migrated = migrate_config(new_schema) if isinstance(new_schema, dict) else new_schema
+        errors = validate_schema_config(migrated)
         if errors:
             raise ValueError("; ".join(errors))
         with self._lock:
-            self.state["schema"] = deepcopy(new_schema)
+            self.state["schema"] = deepcopy(migrated)
             self.save()
             return deepcopy(self.state["schema"])
 
     def reset_schema_to_default(self) -> Dict[str, Any]:
-        default_schema = load_json(self.root / "configs" / "institution_schema.json")
+        default_schema = migrate_config(load_json(self.root / "configs" / "institution_schema.json"))
         with self._lock:
             self.state["schema"] = deepcopy(default_schema)
             self.save()
@@ -920,6 +931,7 @@ class AppStateManager:
                 schema=schema,
                 include_fallback_venues=False,
                 affinity_config=active_affinity,
+                cohorts_meta=cohorts_meta,
             )
 
             for v in preflight["cohort_check"]["violations"]:
@@ -980,6 +992,32 @@ class AppStateManager:
                             f"Restricted sub-pool for '{v['category']}' ({v['stream']}) requires "
                             f"{v['demand_periods']}p > {v['capacity_periods']}p capacity."
                         ),
+                    }
+                )
+
+            entity_check = preflight.get("entity_rules_check", {})
+            for finding in entity_check.get("findings", []):
+                errors.append(
+                    {
+                        "entity": "entity_rules",
+                        "row": None,
+                        "id": finding.get("rule_id")
+                        or finding.get("session_id")
+                        or finding.get("target_id"),
+                        "code": finding.get("code", "ENTITY_RULE_VIOLATION"),
+                        "message": finding.get("message", "Entity rule preflight check failed."),
+                        "details": finding,
+                    }
+                )
+            for warn in entity_check.get("warnings", []):
+                warnings.append(
+                    {
+                        "entity": "entity_rules",
+                        "row": None,
+                        "id": warn.get("rule_id") or warn.get("target_id"),
+                        "code": warn.get("code", "ENTITY_RULE_WARNING"),
+                        "message": warn.get("message", "Entity rule preflight warning."),
+                        "details": warn,
                     }
                 )
 

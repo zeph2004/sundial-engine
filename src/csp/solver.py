@@ -18,6 +18,7 @@ from src.csp.domain import (
     build_domains,
     get_compatible_venues,
     get_valid_time_slots,
+    get_valid_time_slots_for_session,
     load_json,
     run_preflight_checks,
 )
@@ -27,6 +28,7 @@ from src.csp.optimizer import (
     SoftConstraintEngine,
     SoftObjectiveBreakdown,
 )
+from src.csp.rules import EntityRuleIndex
 
 
 DAY_INDEX_DEFAULT: Dict[str, int] = {
@@ -143,6 +145,15 @@ class TimetableCSPSolver:
                         day, start_p, dur, self.day_to_idx, self.periods_per_day
                     )
 
+        # Compile shared entity-rule index once (zero overhead when entity_rules is empty)
+        self.rule_index: EntityRuleIndex = EntityRuleIndex.from_schema(
+            schema=schema, sessions=sessions, venues=venues
+        )
+        self.venue_blocked_mask: Dict[int | str, int] = {
+            v["venueId"]: self.rule_index.venue_blocked_mask.get(v["venueId"], 0)
+            for v in venues
+        }
+
         # Factor each variable's unary domain into:
         #   1) active_time_slots[x_i]: set[tuple[str, int]]
         #   2) weekday_slot_count[x_i]: count of active slots where day != "SATURDAY"
@@ -181,7 +192,9 @@ class TimetableCSPSolver:
             self.var_lecturers[sid] = list(s.get("lecturers", []))
             self.var_cohorts[sid] = list(s.get("targetCohorts", []))
 
-            t_slots = get_valid_time_slots(is_evening=is_eve, duration=dur, schema=schema)
+            t_slots = get_valid_time_slots_for_session(
+                session=s, schema=schema, rule_index=self.rule_index
+            )
             self.active_time_slots[sid] = set(t_slots)
             self.initial_time_slots[sid] = set(t_slots)
             self.weekday_slot_count[sid] = sum(1 for (d, _) in t_slots if d != "SATURDAY")
@@ -193,6 +206,7 @@ class TimetableCSPSolver:
                 affinity_config=affinity_config,
                 include_fallbacks=include_fallback_venues,
                 cohorts_meta=cohorts_meta,
+                rule_index=self.rule_index,
             )
             self.compatible_venues[sid] = ordered_vids
             self.venue_tier_label[sid] = tier_labels
@@ -211,6 +225,7 @@ class TimetableCSPSolver:
 
         # Register which venue pools contain each physical venue_id
         self.pool_free_venue_count: Dict[Tuple[Tuple[int | str, ...], str, int], int] = {}
+        venue_blocked_slots = self.rule_index.venue_blocked_slots
         for pool_key in self.vars_by_pool:
             num_v = len(pool_key)
             for vid in pool_key:
@@ -218,6 +233,11 @@ class TimetableCSPSolver:
             for day in active_days:
                 for p in range(1, self.periods_per_day + 1):
                     self.pool_free_venue_count[(pool_key, day, p)] = num_v
+            if venue_blocked_slots:
+                for vid in pool_key:
+                    for b_day, b_p in venue_blocked_slots.get(vid, ()):
+                        if (pool_key, b_day, b_p) in self.pool_free_venue_count:
+                            self.pool_free_venue_count[(pool_key, b_day, b_p)] -= 1
 
         # Dynamic state structures for search
         self.venue_busy_mask: Dict[int | str, int] = {v["venueId"]: 0 for v in venues}
@@ -387,11 +407,12 @@ class TimetableCSPSolver:
                     continue
 
             # Find best free venue in priority order [Tier 1A -> Tier 1B -> Tier 1C -> Tier 2]
+            venue_blocked = self.venue_blocked_mask
             chosen_venue: Optional[int | str] = None
             if forced_vid is not None:
                 if (
                     forced_vid in tier_ranks
-                    and (venue_busy[forced_vid] & time_mask) == 0
+                    and ((venue_busy[forced_vid] | venue_blocked[forced_vid]) & time_mask) == 0
                     and (
                         required_zone is None
                         or not self.venue_zone.get(forced_vid, "")
@@ -401,7 +422,7 @@ class TimetableCSPSolver:
                     chosen_venue = forced_vid
             else:
                 for vid in compat_vids:
-                    if (venue_busy[vid] & time_mask) != 0:
+                    if ((venue_busy[vid] | venue_blocked[vid]) & time_mask) != 0:
                         continue
                     if required_zone is not None:
                         vz = self.venue_zone.get(vid, "")
@@ -622,6 +643,14 @@ class TimetableCSPSolver:
             raise ValueError(
                 f"Invalid pin for session '{sid}': venue_id '{raw_vid}' is not in the session's "
                 f"compatible venue pool {compat_vids}."
+            )
+
+        dur = self.var_duration[sid]
+        t_mask = self.slot_to_Mask[(day_str, start_p, dur)]
+        if not self.rule_index.is_placement_mask_allowed_for_sid(sid, t_mask, matched_vid):
+            raise ValueError(
+                f"Invalid pin for session '{sid}': placement ({day_str}, start_period={start_p}, "
+                f"venue_id={matched_vid}) violates an active hard entity rule."
             )
 
         return day_str, start_p, matched_vid
@@ -1289,6 +1318,13 @@ def verify_solution(
 
     sat_report = classify_saturday_placements(sessions, assignments)
 
+    entity_rule_violations = 0
+    entity_rule_audit: Dict[str, Any] = {"total_violations": 0, "per_rule": []}
+    if schema is not None and schema.get("entity_rules"):
+        rule_idx = EntityRuleIndex.from_schema(schema, sessions=sessions, venues=venues or [])
+        entity_rule_audit = rule_idx.audit_hard_rule_violations(sessions, assignments, venues or [])
+        entity_rule_violations = int(entity_rule_audit["total_violations"])
+
     valid = (
         len(unassigned) == 0
         and len(unary_violations) == 0
@@ -1297,6 +1333,7 @@ def verify_solution(
         and venue_double_bookings == 0
         and venue_hopping_violations == 0
         and zone_switch_violations == 0
+        and entity_rule_violations == 0
     )
 
     return {
@@ -1310,6 +1347,8 @@ def verify_solution(
         "venue_double_bookings": venue_double_bookings,
         "venue_hopping_violations": venue_hopping_violations,
         "zone_switch_violations": zone_switch_violations,
+        "entity_rule_violations": entity_rule_violations,
+        "entity_rule_audit": entity_rule_audit,
         "lecturer_slot_collisions": sum(1 for v in lec_slot_usage.values() if len(v) > 1),
         "cohort_slot_collisions": sum(1 for v in coh_slot_usage.values() if len(v) > 1),
         "venue_slot_collisions": sum(1 for v in ven_slot_usage.values() if len(v) > 1),

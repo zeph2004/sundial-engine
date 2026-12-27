@@ -17,8 +17,11 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
+import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -27,6 +30,12 @@ from typing import Any, Dict, Optional, Tuple
 
 
 BASE_URL = "http://127.0.0.1:8000"
+
+
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 
 
 def _http_request(
@@ -88,15 +97,16 @@ def run_smoke_tests() -> None:
     assert code == 200, f"Expected 200 from templates/sessions, got {code}"
     rows = list(csv.reader(io.StringIO(raw.decode("utf-8"))))
     expected_headers = [
-        "session_id",
         "module_code",
         "module_name",
         "session_type",
-        "duration_periods",
+        "hours_per_week",
         "cohorts",
         "lecturers",
         "is_evening_stream",
         "preferred_venue",
+        "split_override",
+        "required_tag",
     ]
     assert rows[0] == expected_headers, f"Unexpected CSV headers: {rows[0]}"
     assert len(rows) == 3, f"Expected header + 2 example rows, got {len(rows)}"
@@ -194,23 +204,39 @@ def run_smoke_tests() -> None:
 
 
 def main() -> None:
+    global BASE_URL
     root = Path(__file__).resolve().parents[1]
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "src.api.main:app", "--host", "127.0.0.1", "--port", "8000"],
-        cwd=str(root),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    try:
-        _wait_for_server(timeout_s=15.0)
-        run_smoke_tests()
-        print("\nALL SPRINT 2 SMOKE CHECKS PASSED!")
-    finally:
-        proc.terminate()
+    port = _pick_free_port()
+    BASE_URL = f"http://127.0.0.1:{port}"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        env = dict(os.environ)
+        env["SUNDIAL_SMOKE_STATE"] = str(Path(tmpdir) / "app_state.json")
+        env["SUNDIAL_SMOKE_PORT"] = str(port)
+        server_cmd = (
+            "import os, uvicorn; "
+            "from pathlib import Path; "
+            "from src.api.main import create_app; "
+            "from src.api.state import AppStateManager; "
+            "mgr = AppStateManager(state_path=Path(os.environ['SUNDIAL_SMOKE_STATE'])); "
+            "uvicorn.run(create_app(state_manager=mgr), host='127.0.0.1', port=int(os.environ['SUNDIAL_SMOKE_PORT']))"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", server_cmd],
+            cwd=str(root),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
         try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            _wait_for_server(timeout_s=15.0)
+            run_smoke_tests()
+            print("\nALL SPRINT 2 SMOKE CHECKS PASSED!")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
 
 if __name__ == "__main__":
