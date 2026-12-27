@@ -14,6 +14,7 @@ import {
   getPublicTimetable,
   getRevisions,
   logoutAdmin,
+  resolveApiUrl,
   type Branding,
   type LensType,
   type PublicSession,
@@ -177,7 +178,7 @@ export const StudioShell: React.FC = () => {
             <span className="studio-divider">/</span>
             {branding?.logo_url && !logoBroken && (
               <img
-                src={`${branding.logo_url}?v=${logoCacheKey}`}
+                src={`${resolveApiUrl(branding.logo_url)}?v=${logoCacheKey}`}
                 alt=""
                 className="studio-inst-logo"
                 onError={() => setLogoBroken(true)}

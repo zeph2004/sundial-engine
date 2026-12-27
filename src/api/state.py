@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 from copy import deepcopy
@@ -224,10 +225,16 @@ class AppStateManager:
         term_id: Optional[str] = None,
     ) -> None:
         self.root = (root or Path(__file__).resolve().parents[2]).resolve()
+        env_data_dir = os.getenv("DATA_DIR", "").strip()
+        base_data_dir = Path(env_data_dir).resolve() if env_data_dir else (self.root / "data").resolve()
+        self.data_dir = base_data_dir
+
         self.state_path = (
-            state_path or (self.root / "data" / "processed" / "app_state.json")
+            state_path or (base_data_dir / "processed" / "app_state.json")
         ).resolve()
-        self.uploads_dir = (self.root / "data" / "uploads").resolve()
+        self.uploads_dir = (base_data_dir / "uploads").resolve()
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.uploads_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self.state: Dict[str, Any] = {}
         self.load_or_initialize()
@@ -236,6 +243,10 @@ class AppStateManager:
             eff_rev_dir: Optional[Path | str] = Path(revisions_dir)
         elif state_path is not None:
             eff_rev_dir = self.state_path.parent / "revisions"
+        elif os.getenv("REVISIONS_DIR", "").strip():
+            eff_rev_dir = Path(os.getenv("REVISIONS_DIR", "").strip())
+        elif env_data_dir:
+            eff_rev_dir = base_data_dir / "revisions"
         else:
             eff_rev_dir = None
         self.revisions: RevisionStore = RevisionStore(
@@ -416,6 +427,63 @@ class AppStateManager:
             for idx, name in enumerate(names, start=1)
         ]
 
+    def _build_empty_state(self, schema: Dict[str, Any]) -> Dict[str, Any]:
+        """Clean empty institution workspace for fresh persistent volumes or production boots."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        schema_periods = schema.get("calendar_grid", {}).get("periods") or []
+        teaching_periods = [
+            {
+                "period": int(p.get("period_number", idx)),
+                "start": str(p.get("start_time", "")),
+                "end": str(p.get("end_time", "")),
+                "stream": "Evening" if int(p.get("period_number", idx)) >= 13 else "Full-Time",
+            }
+            for idx, p in enumerate(schema_periods, start=1)
+            if isinstance(p, dict)
+        ]
+        return {
+            "version": "1.1.0",
+            "created_at": now_iso,
+            "updated_at": now_iso,
+            "dataset_mode": "empty",
+            "branding": {
+                "institution_name": "Institution Timetable",
+                "semester_title": "Academic Term",
+                "logo_url": None,
+            },
+            "logo_file": None,
+            "schema": schema,
+            "venue_affinity": None,
+            "venues": [],
+            "lecturers": [],
+            "cohorts": {},
+            "sessions": [],
+            "teaching_periods": teaching_periods,
+            "onboarding_sources": {
+                "venues": {"filename": None, "row_count": 0, "updated_at": None, "source": "empty"},
+                "lecturers": {"filename": None, "row_count": 0, "updated_at": None, "source": "empty"},
+                "sessions": {"filename": None, "row_count": 0, "updated_at": None, "source": "empty"},
+                "cohorts": {
+                    "filename": None,
+                    "row_count": 0,
+                    "updated_at": None,
+                    "source": "optional_empty",
+                    "optional": True,
+                },
+            },
+            "pinned_assignments": {},
+            "assignments": {},
+            "telemetry": {},
+            "active_timetable": {
+                "generated_at": None,
+                "has_timetable": False,
+                "status": "EMPTY",
+                "kpis": {},
+                "scorecard": {},
+                "saturday_explanations": [],
+            },
+        }
+
     def _build_default_state(self) -> Dict[str, Any]:
         schema_path = self.root / "configs" / "institution_schema.json"
         affinity_path = self.root / "configs" / "atc_venue_affinity.json"
@@ -424,6 +492,11 @@ class AppStateManager:
         view_bundle_path = self.root / "data" / "processed" / "timetable_view_data.json"
 
         schema = migrate_config(load_json(schema_path))
+        is_prod = os.getenv("APP_ENV", "development").strip().lower() == "production"
+        disable_preload = os.getenv("PRELOAD_SAMPLE_DATA", "").strip().lower() in {"0", "false", "no"}
+        if is_prod or disable_preload or not dataset_path.exists() or not csp_sessions_path.exists():
+            return self._build_empty_state(schema)
+
         dataset = load_json(dataset_path)
         csp_raw = load_json(csp_sessions_path)
         venues = dataset["venues"]

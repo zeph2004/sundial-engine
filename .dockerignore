@@ -1,0 +1,56 @@
+# Version control & CI
+.git
+.github
+
+# Local secrets & virtual environments
+.env
+.env.*
+.venv
+venv
+
+# Frontend build artifacts & sources (keep frontend/public/brand for ReportLab PDF logo)
+node_modules
+frontend/node_modules
+frontend/dist
+frontend/src
+frontend/index.html
+frontend/package*.json
+frontend/tsconfig*.json
+frontend/vite.config.*
+frontend/vercel.json
+frontend/.env*
+
+# Python caches & test artifacts
+__pycache__
+*.py[cod]
+*.pyo
+.pytest_cache
+.mypy_cache
+.ipynb_checkpoints
+tests
+scripts
+verify_*.py
+
+# OS / Editor clutter
+.DS_Store
+Icon?
+.vscode
+*.swp
+*.tmp
+*.log
+
+# Runtime state, uploads, revisions & local benchmark datasets
+data/raw
+data/revisions
+data/uploads
+data/processed
+data/runtime_state.json
+configs/*_venue_affinity.json
+
+# Docs & notebooks
+docs
+notebooks
+README.md
+BRAND_GUIDELINES.md
+DEPLOYMENT.md
+sundial-brand-guideline.md

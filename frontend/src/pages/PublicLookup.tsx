@@ -14,6 +14,7 @@ import {
   getPublicPdfUrl,
   getPublicTimetable,
   getStoredToken,
+  resolveApiUrl,
   type LensType,
   type PublicTimetableResponse,
 } from "../api/client";
@@ -161,7 +162,7 @@ export const PublicLookup: React.FC = () => {
           <div className="pub-brand">
             {data.branding.logo_url ? (
               <img
-                src={data.branding.logo_url}
+                src={resolveApiUrl(data.branding.logo_url)}
                 alt={data.branding.institution_name}
                 className="pub-logo-img"
               />
