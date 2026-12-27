@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Query, Request, status
 
+from src.api.auth import verify_access_token
 from src.api.routes_solve import build_public_sessions_list
 from src.api.state import AppStateManager, DEFAULT_BRANDING
+from src.csp.revisions import RevisionNotFoundError
 
 router = APIRouter(tags=["Public Consumer"])
 
@@ -14,26 +16,122 @@ def _get_manager(request: Request) -> AppStateManager:
     return request.app.state.manager
 
 
-@router.get("/api/public/timetable")
-def get_public_timetable(request: Request) -> Dict[str, Any]:
+def _verify_optional_admin_header(request: Request) -> Optional[Dict[str, Any]]:
+    auth = request.headers.get("authorization") or ""
+    scheme, _, token = auth.strip().partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return None
+    return verify_access_token(token.strip())
+
+
+def resolve_public_state_snapshot(
+    request: Request,
+    manager: AppStateManager,
+    rev_override: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
     """
-    Public endpoint (NO authentication required) serving everything the React
-    Public Front Door needs in a single fast request.
+    Pins public endpoints strictly to `published_rev`.
+    - Rejects unauthenticated `?rev=` overrides with HTTP 401.
+    - Allows authenticated registrars to preview any valid `rev_id`.
+    Returns `(snapshot_state_or_None, served_rev_id, published_rev_id)`.
+    """
+    refs = manager.revisions.get_refs()
+    published_rev = refs.get("published_rev")
+
+    if rev_override is not None and rev_override.strip():
+        admin_claims = _verify_optional_admin_header(request)
+        if admin_claims is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to preview a specific revision.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        target_rev = rev_override.strip()
+        try:
+            snap = manager.get_snapshot_state(target_rev)
+        except RevisionNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
+        return snap, target_rev, published_rev
+
+    if not published_rev:
+        return None, None, None
+
+    try:
+        snap = manager.get_snapshot_state(published_rev)
+    except RevisionNotFoundError:
+        return None, None, None
+    return snap, published_rev, published_rev
+
+
+@router.get("/api/public/timetable")
+def get_public_timetable(
+    request: Request,
+    rev: Optional[str] = Query(
+        default=None,
+        description="Optional revision ID preview (requires admin bearer authentication).",
+    ),
+) -> Dict[str, Any]:
+    """
+    Public endpoint serving the currently published revision (`published_rev`).
+    Unauthenticated callers never see draft `working_rev` changes and cannot override `?rev=`.
     """
     manager = _get_manager(request)
-    state = manager.state
-    schema = state.get("schema", {})
+    snapshot, served_rev, published_rev = resolve_public_state_snapshot(
+        request, manager, rev_override=rev
+    )
+
+    base_state = snapshot if snapshot is not None else manager.state
+    schema = base_state.get("schema", {})
     grid = schema.get("calendar_grid", {})
     streams = schema.get("streams", {})
     ft_cfg = streams.get("full_time", {})
     eve_cfg = streams.get("evening", {})
     twi_cfg = eve_cfg.get("twilight_buffer", {})
 
-    sessions_raw = state.get("sessions", [])
-    venues_raw = state.get("venues", [])
-    assignments = state.get("assignments", {})
-    pinned_ids = set(state.get("pinned_assignments", {}).keys())
-    active_tt = state.get("active_timetable", {})
+    grid_config = {
+        "days": list(grid.get("active_days", [])),
+        "periods_per_day": int(grid.get("periods_per_day", 18)),
+        "period_duration_minutes": int(grid.get("period_duration_minutes", 45)),
+        "periods": base_state.get("teaching_periods", []),
+        "break_slots": list(grid.get("breaks_after_periods", [4, 6])),
+        "stream_boundaries": {
+            "full_time_min": int(ft_cfg.get("min_period", 1)),
+            "full_time_max": int(ft_cfg.get("max_period", 12)),
+            "evening_min": int(eve_cfg.get("min_period", 13)),
+            "evening_max": int(eve_cfg.get("max_period", 18)),
+            "twilight_periods": (
+                list(
+                    range(
+                        int(twi_cfg.get("buffer_min_period", 11)),
+                        int(twi_cfg.get("buffer_max_period", 12)) + 1,
+                    )
+                )
+                if twi_cfg.get("enabled", True)
+                else []
+            ),
+        },
+    }
+
+    if snapshot is None:
+        return {
+            "branding": manager.state.get("branding", DEFAULT_BRANDING),
+            "grid_config": grid_config,
+            "has_timetable": False,
+            "published_rev": None,
+            "revision_id": None,
+            "generated_at": None,
+            "entities": {"cohorts": [], "lecturers": [], "venues": []},
+            "sessions": [],
+        }
+
+    sessions_raw = snapshot.get("sessions", [])
+    venues_raw = snapshot.get("venues", [])
+    assignments = snapshot.get("assignments", {})
+    pinned_ids = set(snapshot.get("pinned_assignments", {}).keys())
+    active_tt = snapshot.get("active_timetable", {})
 
     # Build sorted entity catalogs [{id, label}] for cohorts, lecturers, and venues
     cohort_meta: Dict[str, Dict[str, Any]] = {}
@@ -73,35 +171,13 @@ def get_public_timetable(request: Request) -> Dict[str, Any]:
         pinned_ids=pinned_ids,
     )
 
-    grid_config = {
-        "days": list(grid.get("active_days", [])),
-        "periods_per_day": int(grid.get("periods_per_day", 18)),
-        "period_duration_minutes": int(grid.get("period_duration_minutes", 45)),
-        "periods": state.get("teaching_periods", []),
-        "break_slots": list(grid.get("breaks_after_periods", [4, 6])),
-        "stream_boundaries": {
-            "full_time_min": int(ft_cfg.get("min_period", 1)),
-            "full_time_max": int(ft_cfg.get("max_period", 12)),
-            "evening_min": int(eve_cfg.get("min_period", 13)),
-            "evening_max": int(eve_cfg.get("max_period", 18)),
-            "twilight_periods": (
-                list(
-                    range(
-                        int(twi_cfg.get("buffer_min_period", 11)),
-                        int(twi_cfg.get("buffer_max_period", 12)) + 1,
-                    )
-                )
-                if twi_cfg.get("enabled", True)
-                else []
-            ),
-        },
-    }
-
     return {
-        "branding": state.get("branding", DEFAULT_BRANDING),
+        "branding": snapshot.get("branding", DEFAULT_BRANDING),
         "grid_config": grid_config,
         "has_timetable": len(scheduled_sessions) > 0,
-        "generated_at": active_tt.get("generated_at") or state.get("updated_at"),
+        "published_rev": published_rev,
+        "revision_id": served_rev,
+        "generated_at": active_tt.get("generated_at") or snapshot.get("updated_at"),
         "entities": {
             "cohorts": cohorts_entities,
             "lecturers": lecturers_entities,

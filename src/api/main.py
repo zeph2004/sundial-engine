@@ -17,12 +17,15 @@ from src.api.auth import (
     require_admin,
     verify_admin_credentials,
 )
+from src.api.routes_chat import router as chat_router
 from src.api.routes_export import router as export_router
 from src.api.routes_onboarding import router as onboarding_router
 from src.api.routes_public import router as public_router
+from src.api.routes_revisions import router as revisions_router
 from src.api.routes_settings import router as settings_router
 from src.api.routes_solve import router as solve_router
 from src.api.state import AppStateManager
+from src.csp.revisions import RevisionConflictError
 
 
 class LoginRequest(BaseModel):
@@ -46,6 +49,7 @@ class PinSlotRequest(BaseModel):
     day: int | str = Field(..., description="Day index (0..5) or day name ('MONDAY'..'SATURDAY')")
     start_period: int = Field(..., ge=1, le=18)
     venue_id: int | str
+    expected_working_rev: Optional[str] = None
 
 
 class PinSessionRequest(PinSlotRequest):
@@ -76,6 +80,8 @@ def create_app(state_manager: Optional[AppStateManager] = None) -> FastAPI:
     app.include_router(solve_router)
     app.include_router(public_router)
     app.include_router(export_router)
+    app.include_router(revisions_router)
+    app.include_router(chat_router)
 
     @app.get("/api/health", tags=["System"])
     def health_check() -> Dict[str, Any]:
@@ -136,8 +142,20 @@ def create_app(state_manager: Optional[AppStateManager] = None) -> FastAPI:
                 day=req.day,
                 start_period=req.start_period,
                 venue_id=req.venue_id,
+                actor=str(_admin.get("sub", "admin")),
+                expected_working_rev=req.expected_working_rev,
             )
             return {"status": "pinned", "pin": pin_entry}
+        except RevisionConflictError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "revision_conflict",
+                    "message": str(exc),
+                    "expected_working_rev": exc.expected_working_rev,
+                    "actual_working_rev": exc.actual_working_rev,
+                },
+            ) from exc
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -155,8 +173,20 @@ def create_app(state_manager: Optional[AppStateManager] = None) -> FastAPI:
                 day=req.day,
                 start_period=req.start_period,
                 venue_id=req.venue_id,
+                actor=str(_admin.get("sub", "admin")),
+                expected_working_rev=req.expected_working_rev,
             )
             return {"status": "pinned", "pin": pin_entry}
+        except RevisionConflictError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "revision_conflict",
+                    "message": str(exc),
+                    "expected_working_rev": exc.expected_working_rev,
+                    "actual_working_rev": exc.actual_working_rev,
+                },
+            ) from exc
         except ValueError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -166,16 +196,47 @@ def create_app(state_manager: Optional[AppStateManager] = None) -> FastAPI:
     @app.delete("/api/pins/{session_id}", tags=["Session Pinning"])
     def unpin_session(
         session_id: str,
+        expected_working_rev: Optional[str] = None,
         _admin: Dict[str, Any] = Depends(require_admin),
     ) -> Dict[str, Any]:
-        removed = manager.remove_pin(session_id)
+        try:
+            removed = manager.remove_pin(
+                session_id,
+                actor=str(_admin.get("sub", "admin")),
+                expected_working_rev=expected_working_rev,
+            )
+        except RevisionConflictError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "revision_conflict",
+                    "message": str(exc),
+                    "expected_working_rev": exc.expected_working_rev,
+                    "actual_working_rev": exc.actual_working_rev,
+                },
+            ) from exc
         return {"status": "unpinned" if removed else "not_found", "session_id": session_id}
 
     @app.delete("/api/pins", tags=["Session Pinning"])
     def clear_all_pins(
+        expected_working_rev: Optional[str] = None,
         _admin: Dict[str, Any] = Depends(require_admin),
     ) -> Dict[str, Any]:
-        cleared = manager.clear_pins()
+        try:
+            cleared = manager.clear_pins(
+                actor=str(_admin.get("sub", "admin")),
+                expected_working_rev=expected_working_rev,
+            )
+        except RevisionConflictError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "revision_conflict",
+                    "message": str(exc),
+                    "expected_working_rev": exc.expected_working_rev,
+                    "actual_working_rev": exc.actual_working_rev,
+                },
+            ) from exc
         return {"status": "cleared", "cleared_count": cleared}
 
     return app

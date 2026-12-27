@@ -21,6 +21,11 @@ from src.csp.domain import (
     run_preflight_checks,
 )
 from src.csp.optimizer import SimulatedAnnealingOptimizer
+from src.csp.revisions import (
+    RevisionConflictError,
+    RevisionNotFoundError,
+    RevisionStore,
+)
 from src.csp.rules import migrate_config, validate_entity_rules_errors
 from src.csp.solver import TimetableCSPSolver, verify_solution
 
@@ -215,6 +220,8 @@ class AppStateManager:
         self,
         root: Optional[Path] = None,
         state_path: Optional[Path] = None,
+        revisions_dir: Optional[Path | str] = None,
+        term_id: Optional[str] = None,
     ) -> None:
         self.root = (root or Path(__file__).resolve().parents[2]).resolve()
         self.state_path = (
@@ -224,6 +231,161 @@ class AppStateManager:
         self._lock = threading.RLock()
         self.state: Dict[str, Any] = {}
         self.load_or_initialize()
+
+        if revisions_dir is not None:
+            eff_rev_dir: Optional[Path | str] = Path(revisions_dir)
+        elif state_path is not None:
+            eff_rev_dir = self.state_path.parent / "revisions"
+        else:
+            eff_rev_dir = None
+        self.revisions: RevisionStore = RevisionStore(
+            base_dir=eff_rev_dir,
+            term_id=term_id,
+        )
+        self._bootstrap_revisions()
+
+    def _bootstrap_revisions(self) -> None:
+        """
+        Seeds `rev_0001` (`action='init'`) when no revisions exist for the active term.
+        Sets `published_rev = 'rev_0001'` ONLY if a valid zero-violation schedule exists.
+        """
+        with self._lock:
+            if self.revisions.has_revisions():
+                return
+            schema = migrate_config(self.state.get("schema") or {})
+            pins = deepcopy(self.state.get("pinned_assignments") or {})
+            assignments = deepcopy(self.state.get("assignments") or {})
+            active_tt = self.state.get("active_timetable") or {}
+            telemetry = self.state.get("telemetry") or {}
+            scorecard = deepcopy(active_tt.get("scorecard") or telemetry.get("optimizer") or {})
+
+            hv = active_tt.get("hard_violations")
+            if hv is None:
+                hv = 0 if telemetry.get("validHardConstraints", True) else 1
+            hv_int = int(hv)
+            has_valid_schedule = bool(assignments) and hv_int == 0
+
+            dataset_records = {
+                "sessions": self.state.get("sessions", []),
+                "venues": self.state.get("venues", []),
+                "lecturers": self.state.get("lecturers", []),
+                "cohorts": self.state.get("cohorts", {}),
+            }
+            self.revisions.commit(
+                action="init",
+                actor="system",
+                summary="Initial workspace bootstrap",
+                config=schema,
+                pins=pins,
+                schedule=assignments,
+                scorecard=scorecard if scorecard else None,
+                dataset_records=dataset_records,
+                metrics={"hard_violations": hv_int},
+                publish_if_valid=has_valid_schedule,
+            )
+
+    def commit_revision(self, **kwargs: Any) -> Dict[str, Any]:
+        with self._lock:
+            return self.revisions.commit(**kwargs)
+
+    def get_snapshot_state(self, rev_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """
+        Hydrates a read-only workspace state snapshot from `rev_id`'s content-addressed blobs
+        (running `migrate_config` on older configs) combined with live branding/grid metadata.
+        Returns None if `rev_id` is None.
+        """
+        if rev_id is None:
+            return None
+        rev = self.revisions.get_revision(rev_id, include_payloads=True)
+        payloads = rev.get("payloads") or {}
+        ds_payloads = rev.get("dataset_payloads") or {}
+
+        with self._lock:
+            snap_schema = (
+                migrate_config(payloads["config"])
+                if isinstance(payloads.get("config"), dict)
+                else deepcopy(self.state.get("schema", {}))
+            )
+            snap_assignments = (
+                deepcopy(payloads["schedule"])
+                if isinstance(payloads.get("schedule"), dict)
+                else {}
+            )
+            snap_pins = (
+                deepcopy(payloads["pins"])
+                if isinstance(payloads.get("pins"), dict)
+                else {}
+            )
+            snap_scorecard = (
+                deepcopy(payloads["scorecard"])
+                if isinstance(payloads.get("scorecard"), dict)
+                else {}
+            )
+            snap_sessions = (
+                deepcopy(ds_payloads["sessions"])
+                if isinstance(ds_payloads.get("sessions"), list)
+                else deepcopy(self.state.get("sessions", []))
+            )
+            snap_venues = (
+                deepcopy(ds_payloads["venues"])
+                if isinstance(ds_payloads.get("venues"), list)
+                else deepcopy(self.state.get("venues", []))
+            )
+            snap_lecturers = (
+                deepcopy(ds_payloads["lecturers"])
+                if isinstance(ds_payloads.get("lecturers"), list)
+                else deepcopy(self.state.get("lecturers", []))
+            )
+            snap_cohorts = (
+                deepcopy(ds_payloads["cohorts"])
+                if isinstance(ds_payloads.get("cohorts"), dict)
+                else deepcopy(self.state.get("cohorts", {}))
+            )
+
+            return {
+                "branding": deepcopy(self.state.get("branding", DEFAULT_BRANDING)),
+                "logo_file": self.state.get("logo_file"),
+                "teaching_periods": deepcopy(self.state.get("teaching_periods", [])),
+                "schema": snap_schema,
+                "sessions": snap_sessions,
+                "venues": snap_venues,
+                "lecturers": snap_lecturers,
+                "cohorts": snap_cohorts,
+                "pinned_assignments": snap_pins,
+                "assignments": snap_assignments,
+                "updated_at": rev.get("timestamp") or self.state.get("updated_at"),
+                "active_timetable": {
+                    "generated_at": rev.get("timestamp") or self.state.get("updated_at"),
+                    "has_timetable": len(snap_assignments) > 0,
+                    "status": "SOLVED" if snap_assignments else "EMPTY",
+                    "scorecard": snap_scorecard,
+                    "revision_id": rev["rev_id"],
+                },
+            }
+
+    def sync_working_state_from_revision(self, rev_id: str) -> Dict[str, Any]:
+        """Synchronizes mutable `self.state` with `rev_id` after a `restore()` rollback."""
+        snap = self.get_snapshot_state(rev_id)
+        if snap is None:
+            raise RevisionNotFoundError(f"Revision '{rev_id}' not found.")
+        with self._lock:
+            self.state["schema"] = snap["schema"]
+            self.state["sessions"] = snap["sessions"]
+            self.state["venues"] = snap["venues"]
+            self.state["lecturers"] = snap["lecturers"]
+            self.state["cohorts"] = snap["cohorts"]
+            self.state["pinned_assignments"] = snap["pinned_assignments"]
+            self.state["assignments"] = snap["assignments"]
+            self.state["active_timetable"] = {
+                **self.state.get("active_timetable", {}),
+                "generated_at": snap["active_timetable"]["generated_at"],
+                "has_timetable": snap["active_timetable"]["has_timetable"],
+                "status": snap["active_timetable"]["status"],
+                "scorecard": snap["active_timetable"]["scorecard"],
+                "revision_id": rev_id,
+            }
+            self.save()
+            return deepcopy(self.state)
 
     def _extract_default_lecturers(
         self,
@@ -562,19 +724,45 @@ class AppStateManager:
                         return p
             return None
 
-    def replace_schema(self, new_schema: Dict[str, Any]) -> Dict[str, Any]:
+    def replace_schema(
+        self,
+        new_schema: Dict[str, Any],
+        *,
+        actor: str = "admin",
+        expected_working_rev: Optional[str] = None,
+        summary: str = "Updated schema configuration",
+    ) -> Dict[str, Any]:
         migrated = migrate_config(new_schema) if isinstance(new_schema, dict) else new_schema
         errors = validate_schema_config(migrated)
         if errors:
             raise ValueError("; ".join(errors))
         with self._lock:
+            self.revisions.commit(
+                action="update_settings",
+                actor=actor,
+                summary=summary,
+                config=migrated,
+                expected_working_rev=expected_working_rev,
+            )
             self.state["schema"] = deepcopy(migrated)
             self.save()
             return deepcopy(self.state["schema"])
 
-    def reset_schema_to_default(self) -> Dict[str, Any]:
+    def reset_schema_to_default(
+        self,
+        *,
+        actor: str = "admin",
+        expected_working_rev: Optional[str] = None,
+    ) -> Dict[str, Any]:
         default_schema = migrate_config(load_json(self.root / "configs" / "institution_schema.json"))
         with self._lock:
+            self.revisions.commit(
+                action="update_settings",
+                actor=actor,
+                summary="Reset schema configuration to defaults",
+                config=default_schema,
+                expected_working_rev=expected_working_rev,
+            )
             self.state["schema"] = deepcopy(default_schema)
             self.save()
             return deepcopy(self.state["schema"])
@@ -706,6 +894,9 @@ class AppStateManager:
         day: int | str,
         start_period: int,
         venue_id: int | str,
+        *,
+        actor: str = "admin",
+        expected_working_rev: Optional[str] = None,
     ) -> Dict[str, Any]:
         with self._lock:
             entry = self._normalize_pin_entry(session_id, day, start_period, venue_id)
@@ -724,23 +915,60 @@ class AppStateManager:
             )
             solver._validate_and_apply_pins(candidate_pins)
 
-            self.state.setdefault("pinned_assignments", {})[session_id] = entry
+            updated_pins = deepcopy(self.state.get("pinned_assignments", {}))
+            updated_pins[session_id] = entry
+            self.revisions.commit(
+                action="pin_change",
+                actor=actor,
+                summary=f"Pinned session {session_id} to {entry['day']} P{entry['start_period']} (venue {entry['venue_id']})",
+                pins=updated_pins,
+                expected_working_rev=expected_working_rev,
+            )
+            self.state["pinned_assignments"] = updated_pins
             self.save()
             return deepcopy(entry)
 
-    def remove_pin(self, session_id: str) -> bool:
+    def remove_pin(
+        self,
+        session_id: str,
+        *,
+        actor: str = "admin",
+        expected_working_rev: Optional[str] = None,
+    ) -> bool:
         with self._lock:
             pins = self.state.setdefault("pinned_assignments", {})
             existed = session_id in pins
             if existed:
-                del pins[session_id]
+                updated_pins = deepcopy(pins)
+                del updated_pins[session_id]
+                self.revisions.commit(
+                    action="pin_change",
+                    actor=actor,
+                    summary=f"Unpinned session {session_id}",
+                    pins=updated_pins,
+                    expected_working_rev=expected_working_rev,
+                )
+                self.state["pinned_assignments"] = updated_pins
                 self.save()
             return existed
 
-    def clear_pins(self) -> int:
+    def clear_pins(
+        self,
+        *,
+        actor: str = "admin",
+        expected_working_rev: Optional[str] = None,
+    ) -> int:
         with self._lock:
             pins = self.state.setdefault("pinned_assignments", {})
             count = len(pins)
+            if count > 0:
+                self.revisions.commit(
+                    action="pin_change",
+                    actor=actor,
+                    summary=f"Cleared {count} pinned session(s)",
+                    pins={},
+                    expected_working_rev=expected_working_rev,
+                )
             pins.clear()
             self.save()
             return count
