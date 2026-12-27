@@ -52,11 +52,13 @@ interface ChatTurn {
 
 export interface ConstraintChatProps {
   workingRev: string | null;
+  syncGeneration?: number;
   disabled?: boolean;
   onPendingPatchChange: (patch: ChatProposedPatch | null) => void;
   onChatApplied: (res: ChatApplyResponse) => Promise<void> | void;
   onChatUndone: (res: ChatUndoResponse) => Promise<void> | void;
   onSyncRequired: () => Promise<void> | void;
+  onRevisionConflict?: (message?: string) => void;
   onSwitchToSliders: () => void;
   onExportCurrentPdf?: () => Promise<void> | void;
 }
@@ -209,11 +211,13 @@ function renderDeltaMetric(
 
 export const ConstraintChat: React.FC<ConstraintChatProps> = ({
   workingRev,
+  syncGeneration = 0,
   disabled = false,
   onPendingPatchChange,
   onChatApplied,
   onChatUndone,
   onSyncRequired,
+  onRevisionConflict,
   onSwitchToSliders,
   onExportCurrentPdf,
 }) => {
@@ -226,10 +230,38 @@ export const ConstraintChat: React.FC<ConstraintChatProps> = ({
   const [exportingPdf, setExportingPdf] = useState(false);
 
   const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const lastSyncRef = useRef(syncGeneration);
 
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [turns, interpreting]);
+
+  // Automatically expire any pending patch computed against an older working_rev
+  useEffect(() => {
+    const syncChanged = lastSyncRef.current !== syncGeneration;
+    lastSyncRef.current = syncGeneration;
+    if (!workingRev && !syncChanged) return;
+    setTurns((prev) => {
+      let changed = false;
+      const next = prev.map((t) => {
+        if (
+          t.role === "assistant" &&
+          t.interpret &&
+          t.interpret.can_apply &&
+          !t.applied &&
+          !t.discarded &&
+          t.interpret.working_rev &&
+          workingRev &&
+          t.interpret.working_rev !== workingRev
+        ) {
+          changed = true;
+          return { ...t, discarded: true };
+        }
+        return t;
+      });
+      return changed ? next : prev;
+    });
+  }, [workingRev, syncGeneration]);
 
   // Keep parent drawer's pending-slider highlights synced to the newest active pending patch
   useEffect(() => {
@@ -275,6 +307,9 @@ export const ConstraintChat: React.FC<ConstraintChatProps> = ({
     } catch (err) {
       const status = err instanceof ApiError ? err.status : 0;
       const isConflict = status === 409;
+      if (isConflict) {
+        onRevisionConflict?.();
+      }
       const message = isConflict
         ? "Another tab or action updated the draft—reload to sync before continuing."
         : err instanceof Error
@@ -313,6 +348,9 @@ export const ConstraintChat: React.FC<ConstraintChatProps> = ({
     } catch (err) {
       const status = err instanceof ApiError ? err.status : 0;
       const isConflict = status === 409;
+      if (isConflict) {
+        onRevisionConflict?.();
+      }
       const details =
         err instanceof ApiError ? extractPreflightDetails(err.detail) : [];
       const message = isConflict
@@ -367,6 +405,9 @@ export const ConstraintChat: React.FC<ConstraintChatProps> = ({
     } catch (err) {
       const status = err instanceof ApiError ? err.status : 0;
       const isConflict = status === 409;
+      if (isConflict) {
+        onRevisionConflict?.();
+      }
       const errTurn: ChatTurn = {
         id: `ue-${Date.now()}`,
         role: "assistant",

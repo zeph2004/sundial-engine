@@ -122,10 +122,12 @@ type DrawerTab = "sliders" | "chat";
 export interface ConstraintDrawerProps {
   schema: SchemaConfig | null;
   workingRev: string | null;
+  syncGeneration?: number;
   onSchemaChange: (nextSchema: SchemaConfig) => void;
   onChatApplied: (res: ChatApplyResponse) => Promise<void> | void;
   onChatUndone: (res: ChatUndoResponse) => Promise<void> | void;
   onSyncRequired: () => Promise<void> | void;
+  onRevisionConflict?: (message?: string) => void;
   onExportCurrentPdf?: () => Promise<void> | void;
   onCollapse?: () => void;
   disabled?: boolean;
@@ -134,10 +136,12 @@ export interface ConstraintDrawerProps {
 export const ConstraintDrawer: React.FC<ConstraintDrawerProps> = ({
   schema,
   workingRev,
+  syncGeneration = 0,
   onSchemaChange,
   onChatApplied,
   onChatUndone,
   onSyncRequired,
+  onRevisionConflict,
   onExportCurrentPdf,
   onCollapse,
   disabled = false,
@@ -288,11 +292,13 @@ export const ConstraintDrawer: React.FC<ConstraintDrawerProps> = ({
       >
         <ConstraintChat
           workingRev={workingRev}
+          syncGeneration={syncGeneration}
           disabled={disabled}
           onPendingPatchChange={setPendingPatch}
           onChatApplied={onChatApplied}
           onChatUndone={onChatUndone}
           onSyncRequired={onSyncRequired}
+          onRevisionConflict={onRevisionConflict}
           onSwitchToSliders={() => setActiveTab("sliders")}
           onExportCurrentPdf={onExportCurrentPdf}
         />

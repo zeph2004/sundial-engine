@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
+  AlertCircle,
   Calendar,
   Database,
   ExternalLink,
   LogOut,
+  RefreshCw,
   Settings,
 } from "lucide-react";
 import {
@@ -13,10 +15,12 @@ import {
   getRevisions,
   logoutAdmin,
   type Branding,
+  type LensType,
   type PublicSession,
   type PublicTimetableResponse,
 } from "../api/client";
 import { BrandMark } from "../components/BrandMark";
+import { HistoryDrawer } from "../components/HistoryDrawer";
 import { DataOnboarding } from "./DataOnboarding";
 import { InstitutionSettings } from "./InstitutionSettings";
 import { SolverStudio } from "./SolverStudio";
@@ -33,27 +37,46 @@ export const StudioShell: React.FC = () => {
     null
   );
   const [workingRev, setWorkingRev] = useState<string | null>(null);
+  const [publishedRev, setPublishedRev] = useState<string | null>(null);
+  const [syncGeneration, setSyncGeneration] = useState(0);
+  const [conflictMessage, setConflictMessage] = useState<string | null>(null);
+  const [syncingConflict, setSyncingConflict] = useState(false);
+
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [previewContext, setPreviewContext] = useState<{
+    lens: LensType;
+    entityId: string;
+  } | null>(null);
+
   const [branding, setBranding] = useState<Branding | null>(null);
   const [logoCacheKey, setLogoCacheKey] = useState<number>(() => Date.now());
   const [logoBroken, setLogoBroken] = useState(false);
 
-  const refreshTimetable = async (revOverride?: string | null) => {
+  const refreshTimetable = useCallback(async (revOverride?: string | null) => {
     try {
-      let targetRev = revOverride;
-      if (targetRev === undefined) {
-        const revData = await getRevisions(1);
-        targetRev = revData.refs.working_rev;
-      }
-      if (targetRev !== undefined) {
-        setWorkingRev(targetRev);
-      }
-      const tt = await getPublicTimetable(targetRev || undefined);
+      const revData = await getRevisions(1);
+      const nextWorking =
+        revOverride !== undefined ? revOverride : revData.refs.working_rev;
+      const nextPublished = revData.refs.published_rev;
+      setWorkingRev(nextWorking);
+      setPublishedRev(nextPublished);
+      setConflictMessage(null);
+
+      const tt = await getPublicTimetable(nextWorking || undefined);
       setTimetable(tt);
       setBranding(tt.branding);
+      setSyncGeneration((g) => g + 1);
     } catch {
-      // Keep existing timetable view on transient error
+      // Fallback: try fetching published timetable without blocking UI
+      try {
+        const tt = await getPublicTimetable(revOverride || undefined);
+        setTimetable(tt);
+        setBranding(tt.branding);
+      } catch {
+        // Keep existing timetable view on transient error
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -62,16 +85,19 @@ export const StudioShell: React.FC = () => {
         if (!active) return;
         setAdminUser(res.admin.sub);
         setAuthChecked(true);
-        let latestRev: string | null = null;
+        let latestWorking: string | null = null;
+        let latestPublished: string | null = null;
         try {
           const revData = await getRevisions(1);
-          latestRev = revData.refs.working_rev;
+          latestWorking = revData.refs.working_rev;
+          latestPublished = revData.refs.published_rev;
         } catch {
-          // Fall back to default published timetable if revisions endpoint is unavailable
+          // Non-fatal fallback
         }
         if (!active) return;
-        setWorkingRev(latestRev);
-        const tt = await getPublicTimetable(latestRev || undefined);
+        setWorkingRev(latestWorking);
+        setPublishedRev(latestPublished);
+        const tt = await getPublicTimetable(latestWorking || undefined);
         if (!active) return;
         setTimetable(tt);
         setBranding(tt.branding);
@@ -103,8 +129,23 @@ export const StudioShell: React.FC = () => {
     setTimetable((prev) =>
       prev ? { ...prev, sessions: nextSessions, has_timetable: true } : prev
     );
-    // Also refresh entities/grid_config in background
-    refreshTimetable();
+    void refreshTimetable();
+  };
+
+  const handleRevisionConflict = useCallback((message?: string) => {
+    setConflictMessage(
+      message ||
+        "Another tab or session updated the draft revision. Reload to sync your workspace before applying changes."
+    );
+  }, []);
+
+  const handleReloadAfterConflict = async () => {
+    setSyncingConflict(true);
+    try {
+      await refreshTimetable();
+    } finally {
+      setSyncingConflict(false);
+    }
   };
 
   const handleLogout = () => {
@@ -198,13 +239,42 @@ export const StudioShell: React.FC = () => {
         </div>
       </header>
 
+      {/* Unified Studio-Wide 409 Conflict Banner */}
+      {conflictMessage && (
+        <div className="studio-conflict-bar" role="alert">
+          <div className="studio-conflict-inner">
+            <div className="studio-conflict-text">
+              <AlertCircle size={16} />
+              <span>{conflictMessage}</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={syncingConflict}
+              onClick={() => void handleReloadAfterConflict()}
+            >
+              <RefreshCw
+                size={13}
+                className={syncingConflict ? "spin-icon" : ""}
+              />
+              <span>{syncingConflict ? "Syncing..." : "Reload & Sync"}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       <main className={isSolverView ? "studio-main-solver" : "studio-main"}>
         {activeTab === "timetable" && timetable && (
           <SolverStudio
             timetable={timetable}
             workingRev={workingRev}
+            publishedRev={publishedRev}
+            syncGeneration={syncGeneration}
             onTimetableUpdated={handleTimetableUpdated}
             onRefreshWorkspace={refreshTimetable}
+            onRevisionConflict={handleRevisionConflict}
+            onOpenHistory={() => setHistoryOpen(true)}
+            onPreviewContextChange={setPreviewContext}
             onOpenOnboarding={() => setActiveTab("onboarding")}
           />
         )}
@@ -212,10 +282,10 @@ export const StudioShell: React.FC = () => {
         {activeTab === "onboarding" && (
           <DataOnboarding
             onProceedToSolver={() => {
-              refreshTimetable();
+              void refreshTimetable();
               setActiveTab("timetable");
             }}
-            onDataChanged={refreshTimetable}
+            onDataChanged={() => void refreshTimetable()}
           />
         )}
 
@@ -223,11 +293,26 @@ export const StudioShell: React.FC = () => {
           <InstitutionSettings
             initialPeriods={timetable?.grid_config.periods}
             logoCacheKey={logoCacheKey}
+            workingRev={workingRev}
+            syncGeneration={syncGeneration}
             onBrandingUpdated={handleBrandingUpdated}
-            onSchemaUpdated={refreshTimetable}
+            onSchemaUpdated={() => void refreshTimetable()}
+            onRevisionConflict={handleRevisionConflict}
           />
         )}
       </main>
+
+      <HistoryDrawer
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        workingRev={workingRev}
+        publishedRev={publishedRev}
+        previewContext={previewContext}
+        onRevisionsChanged={async (opts) => {
+          await refreshTimetable(opts?.workingRev);
+        }}
+        onConflict={(msg) => handleRevisionConflict(msg)}
+      />
     </div>
   );
 };
