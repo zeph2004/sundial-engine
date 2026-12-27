@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from src.api.auth import require_admin
 from src.api.state import AppStateManager
+from src.csp.revisions import RevisionConflictError
 
 router = APIRouter(tags=["Settings & Branding"])
 
@@ -147,14 +148,29 @@ async def update_schema_config(
         )
 
     # Support either {"schema_config": {...}} wrapper or direct schema object
+    expected_working_rev = raw_body.get("expected_working_rev")
     schema_payload = (
         raw_body["schema_config"]
         if "schema_config" in raw_body and isinstance(raw_body["schema_config"], dict)
-        else raw_body
+        else {k: v for k, v in raw_body.items() if k != "expected_working_rev"}
     )
 
     try:
-        updated = manager.replace_schema(schema_payload)
+        updated = manager.replace_schema(
+            schema_payload,
+            actor=str(_admin.get("sub", "admin")),
+            expected_working_rev=expected_working_rev,
+        )
+    except RevisionConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "revision_conflict",
+                "message": str(exc),
+                "expected_working_rev": exc.expected_working_rev,
+                "actual_working_rev": exc.actual_working_rev,
+            },
+        ) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -170,5 +186,5 @@ def reset_schema_config(
     _admin: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, Any]:
     manager = _get_manager(request)
-    restored = manager.reset_schema_to_default()
+    restored = manager.reset_schema_to_default(actor=str(_admin.get("sub", "admin")))
     return {"status": "reset", "schema_config": restored}

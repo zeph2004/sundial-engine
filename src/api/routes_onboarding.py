@@ -3,8 +3,9 @@ from __future__ import annotations
 import csv
 import io
 import json
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from fastapi.responses import Response
@@ -648,6 +649,24 @@ def download_onboarding_template(
     )
 
 
+def _auto_tag_before_upload(manager: AppStateManager) -> Optional[str]:
+    """Auto-tags the current working_rev as `pre-upload-<UTC timestamp>` before committing a CSV upload."""
+    refs = manager.revisions.get_refs()
+    prior_rev = refs.get("working_rev")
+    if not prior_rev:
+        return None
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    label = f"pre-upload-{ts}"
+    existing_tags = refs.get("tags") or {}
+    if label in existing_tags:
+        suffix = 2
+        while f"{label}-{suffix}" in existing_tags:
+            suffix += 1
+        label = f"{label}-{suffix}"
+    manager.revisions.tag(prior_rev, label)
+    return label
+
+
 @router.post("/api/onboarding/upload/{entity}")
 async def upload_onboarding_entity(
     entity: str,
@@ -680,6 +699,15 @@ async def upload_onboarding_entity(
                 json.dump(cohorts_map, f, indent=2)
                 f.write("\n")
             manager.update_cohorts_data(cohorts_map=cohorts_map, filename=filename)
+            _auto_tag_before_upload(manager)
+            ext = Path(filename).suffix.lower()
+            ds_key = f"cohorts{ext}" if ext in (".csv", ".json") else "cohorts.csv"
+            manager.commit_revision(
+                action="upload_csv",
+                actor=str(_admin.get("sub", "admin")),
+                summary=f"Uploaded cohorts dataset ({filename}, {len(cohorts_map)} row(s))",
+                dataset_files={ds_key: raw_bytes},
+            )
             return {
                 "entity": "cohorts",
                 "rows_loaded": len(cohorts_map),
@@ -726,6 +754,15 @@ async def upload_onboarding_entity(
         rows=normalized,
         filename=filename,
         extra_meta=extra_meta,
+    )
+    _auto_tag_before_upload(manager)
+    ext = Path(filename).suffix.lower()
+    ds_key = f"{entity}{ext}" if ext in (".csv", ".json") else f"{entity}.csv"
+    manager.commit_revision(
+        action="upload_csv",
+        actor=str(_admin.get("sub", "admin")),
+        summary=f"Uploaded {entity} dataset ({filename}, {len(normalized)} row(s))",
+        dataset_files={ds_key: raw_bytes},
     )
 
     if entity == "sessions":

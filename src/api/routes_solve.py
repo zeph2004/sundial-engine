@@ -12,6 +12,7 @@ from src.api.auth import require_admin
 from src.api.state import AppStateManager, validate_schema_config
 from src.csp.domain import build_domains
 from src.csp.optimizer import SimulatedAnnealingOptimizer
+from src.csp.revisions import RevisionConflictError
 from src.csp.rules import migrate_config
 from src.csp.solver import TimetableCSPSolver, verify_solution
 
@@ -23,6 +24,7 @@ class SolveRequest(BaseModel):
     use_pins: bool = True
     run_optimizer: bool = True
     max_iterations: Optional[int] = None
+    expected_working_rev: Optional[str] = None
 
 
 def _get_manager(request: Request) -> AppStateManager:
@@ -154,6 +156,22 @@ def solve_active_timetable(
 ) -> Dict[str, Any]:
     manager = _get_manager(request)
     body = payload or SolveRequest()
+
+    if body.expected_working_rev is not None:
+        curr_rev = manager.revisions.get_refs().get("working_rev")
+        if body.expected_working_rev != curr_rev:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "revision_conflict",
+                    "message": (
+                        f"Expected working_rev='{body.expected_working_rev}', "
+                        f"but current working_rev is '{curr_rev}'."
+                    ),
+                    "expected_working_rev": body.expected_working_rev,
+                    "actual_working_rev": curr_rev,
+                },
+            )
 
     active_schema = (
         migrate_config(body.schema_override)
@@ -329,7 +347,32 @@ def solve_active_timetable(
         pinned_ids=pinned_id_set,
     )
 
-    # 6. Persist into active_timetable in app_state.json
+    # 6. Commit revision & persist into active_timetable in app_state.json
+    scorecard_for_rev = dict(scorecard)
+    scorecard_for_rev["hard_violations"] = hard_violations
+    try:
+        committed_rev = manager.commit_revision(
+            action="solve",
+            actor=str(_admin.get("sub", "admin")),
+            summary=f"Solved timetable ({verification['assigned_sessions']} sessions, {hard_violations} hard violations)",
+            config=active_schema,
+            pins=manager.state.get("pinned_assignments", {}),
+            schedule=formatted_assignments,
+            scorecard=scorecard_for_rev,
+            metrics={"hard_violations": hard_violations},
+            expected_working_rev=body.expected_working_rev,
+        )
+    except RevisionConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "revision_conflict",
+                "message": str(exc),
+                "expected_working_rev": exc.expected_working_rev,
+                "actual_working_rev": exc.actual_working_rev,
+            },
+        ) from exc
+
     with manager._lock:
         manager.state["assignments"] = formatted_assignments
         manager.state["telemetry"] = {
@@ -400,5 +443,6 @@ def solve_active_timetable(
         "scorecard": scorecard,
         "saturday_explanations": saturday_explanations,
         "pinned_count": len(pinned_id_set),
+        "revision": committed_rev,
         "timetable": timetable_sessions,
     }
