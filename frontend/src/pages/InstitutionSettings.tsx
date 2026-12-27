@@ -764,7 +764,7 @@ export const InstitutionSettings: React.FC<InstitutionSettingsProps> = ({
                   setInstitutionName(e.target.value);
                   setBrandingFeedback(null);
                 }}
-                placeholder="e.g. Arusha Technical College"
+                placeholder="e.g. Meridian Institute of Technology"
                 required
               />
             </label>
@@ -1641,7 +1641,7 @@ export const InstitutionSettings: React.FC<InstitutionSettingsProps> = ({
               </button>
             ) : (
               <div className="reset-confirm-bar">
-                <span>Restore default ATC clock and rules?</span>
+                <span>Restore default institution clock and rules?</span>
                 <button
                   type="button"
                   className="btn btn-danger"

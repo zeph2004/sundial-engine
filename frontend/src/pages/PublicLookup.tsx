@@ -18,7 +18,7 @@ import {
   type PublicTimetableResponse,
 } from "../api/client";
 import { SearchableSelect } from "../components/SearchableSelect";
-import { SundialMark } from "../components/SundialMark";
+import { BrandMark } from "../components/BrandMark";
 import { TimetableGrid } from "../components/TimetableGrid";
 
 const LENS_TABS: { key: LensType; label: string; icon: React.ReactNode }[] = [
@@ -46,16 +46,9 @@ export const PublicLookup: React.FC = () => {
         if (!active) return;
         setData(res);
         setError(null);
-        // Default to first cohort (preferring L7-2CS or CS7-2 if present)
         const cohorts = res.entities.cohorts;
         if (cohorts.length > 0) {
-          const preferred =
-            cohorts.find(
-              (c) =>
-                c.id.toUpperCase() === "CS7-2" ||
-                c.id.toUpperCase() === "L7-2CS"
-            ) || cohorts[0];
-          setSelectedId(preferred.id);
+          setSelectedId(cohorts[0].id);
         }
       })
       .catch((err) => {
@@ -173,7 +166,7 @@ export const PublicLookup: React.FC = () => {
                 className="pub-logo-img"
               />
             ) : (
-              <SundialMark size={30} />
+              <BrandMark variant="light" size={30} />
             )}
             <div>
               <h1 className="pub-inst-name">{data.branding.institution_name}</h1>
@@ -350,7 +343,7 @@ export const PublicLookup: React.FC = () => {
       <footer className="pub-footer">
         <div className="pub-footer-inner">
           <span className="footer-credit">
-            <SundialMark size={14} />
+            <BrandMark variant="light" size={14} />
             <span>Scheduled with Sundial</span>
           </span>
           <span className="footer-meta">

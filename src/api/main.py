@@ -11,6 +11,13 @@ from pydantic import BaseModel, Field
 if __package__ is None or __package__ == "":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+except ImportError:
+    pass
+
 from src.api.auth import (
     TOKEN_EXPIRY_SECONDS,
     create_access_token,
