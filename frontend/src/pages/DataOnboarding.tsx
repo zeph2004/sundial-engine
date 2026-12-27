@@ -304,7 +304,7 @@ export const DataOnboarding: React.FC<DataOnboardingProps> = ({
               Venue affinity:{" "}
               <strong>
                 {affinityInfo.source === "preloaded_atc"
-                  ? "Preloaded ATC"
+                  ? "Preloaded Baseline"
                   : "Custom"}
               </strong>{" "}
               ·{" "}
@@ -347,7 +347,7 @@ export const DataOnboarding: React.FC<DataOnboardingProps> = ({
                   {card.optional && (!info || info.row_count === 0)
                     ? "Optional"
                     : isPreloaded
-                      ? "Preloaded ATC"
+                      ? "Preloaded Baseline"
                       : "Custom Upload"}
                 </span>
               </div>

@@ -1,17 +1,20 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   AlertCircle,
   ChevronRight,
-  Code2,
+  MessageSquare,
   RotateCcw,
   SlidersHorizontal,
 } from "lucide-react";
 import {
   resetSchema,
-  type OptimizerConfig,
+  type ChatApplyResponse,
+  type ChatProposedPatch,
+  type ChatUndoResponse,
   type SchemaConfig,
   type SoftConstraintRuleConfig,
 } from "../api/client";
+import { ConstraintChat } from "./ConstraintChat";
 
 export interface ConstraintMeta {
   title: string;
@@ -93,7 +96,7 @@ function formatParamLabel(key: string): string {
     .join(" ");
 }
 
-// 10-tier weight scale mapped cleanly onto ATC default weights (10..150)
+// 10-tier weight scale mapped cleanly onto default soft-constraint weights (5..150)
 const TIER_WEIGHTS = [5, 10, 20, 30, 50, 65, 80, 100, 125, 150];
 
 function weightToTier(weight: number): number {
@@ -114,110 +117,39 @@ function tierToWeight(tier: number): number {
   return TIER_WEIGHTS[clamped - 1];
 }
 
+type DrawerTab = "sliders" | "chat";
+
 export interface ConstraintDrawerProps {
   schema: SchemaConfig | null;
+  workingRev: string | null;
   onSchemaChange: (nextSchema: SchemaConfig) => void;
-  onJsonValidityChange: (isValid: boolean) => void;
+  onChatApplied: (res: ChatApplyResponse) => Promise<void> | void;
+  onChatUndone: (res: ChatUndoResponse) => Promise<void> | void;
+  onSyncRequired: () => Promise<void> | void;
+  onExportCurrentPdf?: () => Promise<void> | void;
   onCollapse?: () => void;
   disabled?: boolean;
 }
 
 export const ConstraintDrawer: React.FC<ConstraintDrawerProps> = ({
   schema,
+  workingRev,
   onSchemaChange,
-  onJsonValidityChange,
+  onChatApplied,
+  onChatUndone,
+  onSyncRequired,
+  onExportCurrentPdf,
   onCollapse,
   disabled = false,
 }) => {
-  const [advancedMode, setAdvancedMode] = useState(false);
-  const [rawJson, setRawJson] = useState("");
-  const [jsonError, setJsonError] = useState<string | null>(null);
-  const [customJsonActive, setCustomJsonActive] = useState(false);
+  const [activeTab, setActiveTab] = useState<DrawerTab>("sliders");
+  const [pendingPatch, setPendingPatch] = useState<ChatProposedPatch | null>(
+    null
+  );
 
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!schema || advancedMode) return;
-    setRawJson(
-      JSON.stringify(
-        {
-          soft_constraints: schema.soft_constraints || {},
-          optimizer: schema.optimizer || {},
-        },
-        null,
-        2
-      )
-    );
-  }, [schema, advancedMode]);
-
-  const handleEnterAdvanced = () => {
-    if (!schema) return;
-    setRawJson(
-      JSON.stringify(
-        {
-          soft_constraints: schema.soft_constraints || {},
-          optimizer: schema.optimizer || {},
-        },
-        null,
-        2
-      )
-    );
-    setJsonError(null);
-    onJsonValidityChange(true);
-    setAdvancedMode(true);
-  };
-
-  const handleExitAdvanced = () => {
-    if (jsonError) return;
-    setAdvancedMode(false);
-  };
-
-  const handleRawJsonChange = (text: string) => {
-    setRawJson(text);
-    if (!schema) return;
-    try {
-      const parsed = JSON.parse(text);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("Root JSON must be an object.");
-      }
-      if (
-        parsed.soft_constraints !== undefined &&
-        (typeof parsed.soft_constraints !== "object" ||
-          parsed.soft_constraints === null ||
-          Array.isArray(parsed.soft_constraints))
-      ) {
-        throw new Error("'soft_constraints' must be a JSON object.");
-      }
-      if (
-        parsed.optimizer !== undefined &&
-        (typeof parsed.optimizer !== "object" ||
-          parsed.optimizer === null ||
-          Array.isArray(parsed.optimizer))
-      ) {
-        throw new Error("'optimizer' must be a JSON object.");
-      }
-
-      setJsonError(null);
-      onJsonValidityChange(true);
-      setCustomJsonActive(true);
-      onSchemaChange({
-        ...schema,
-        soft_constraints:
-          (parsed.soft_constraints as Record<
-            string,
-            SoftConstraintRuleConfig
-          >) ?? schema.soft_constraints,
-        optimizer: (parsed.optimizer as OptimizerConfig) ?? schema.optimizer,
-      });
-    } catch (err) {
-      setJsonError(
-        err instanceof Error ? err.message : "Invalid JSON syntax."
-      );
-      onJsonValidityChange(false);
-    }
-  };
 
   const updateRule = (
     ruleKey: string,
@@ -267,22 +199,8 @@ export const ConstraintDrawer: React.FC<ConstraintDrawerProps> = ({
     try {
       const res = await resetSchema();
       onSchemaChange(res.schema_config);
-      setCustomJsonActive(false);
-      setJsonError(null);
-      onJsonValidityChange(true);
       setConfirmReset(false);
-      if (advancedMode) {
-        setRawJson(
-          JSON.stringify(
-            {
-              soft_constraints: res.schema_config.soft_constraints || {},
-              optimizer: res.schema_config.optimizer || {},
-            },
-            null,
-            2
-          )
-        );
-      }
+      await onSyncRequired();
     } catch (err) {
       setResetError(
         err instanceof Error ? err.message : "Could not reset default rules."
@@ -294,245 +212,277 @@ export const ConstraintDrawer: React.FC<ConstraintDrawerProps> = ({
 
   const rules = schema?.soft_constraints || {};
   const ruleKeys = Object.keys(rules);
+  const pendingGlobal = pendingPatch?.global_soft_updates || {};
+  const hasPendingGlobal = Object.keys(pendingGlobal).length > 0;
 
   return (
     <aside className="constraint-drawer" aria-label="Soft constraint rules">
       <div className="drawer-head">
-        <div className="drawer-head-text">
-          <h3>Preferences &amp; weights</h3>
-          <p>Adjust priorities before generating.</p>
+        <div className="drawer-head-row">
+          <div className="drawer-head-text">
+            <h3>Preferences &amp; weights</h3>
+            <p>
+              {activeTab === "chat"
+                ? "Describe scheduling rules in plain language."
+                : "Adjust priorities before generating."}
+            </p>
+          </div>
+          <div className="drawer-head-actions">
+            {onCollapse && (
+              <button
+                type="button"
+                className="icon-btn"
+                title="Collapse panel"
+                aria-label="Collapse Preferences & weights panel"
+                onClick={onCollapse}
+              >
+                <ChevronRight size={15} />
+              </button>
+            )}
+          </div>
         </div>
-        <div className="drawer-head-actions">
+
+        <div className="drawer-mode-tabs" role="tablist" aria-label="Constraint mode">
           <button
             type="button"
-            className={`btn btn-sm ${
-              advancedMode ? "btn-primary" : "btn-secondary"
+            role="tab"
+            aria-selected={activeTab === "sliders"}
+            className={`drawer-mode-tab ${
+              activeTab === "sliders" ? "is-active" : ""
             }`}
-            disabled={disabled || (advancedMode && Boolean(jsonError))}
-            onClick={advancedMode ? handleExitAdvanced : handleEnterAdvanced}
+            onClick={() => setActiveTab("sliders")}
           >
-            {advancedMode ? (
-              <>
-                <SlidersHorizontal size={13} />
-                <span>Guided</span>
-              </>
-            ) : (
-              <>
-                <Code2 size={13} />
-                <span>JSON</span>
-              </>
+            <SlidersHorizontal size={14} />
+            <span>Sliders</span>
+            {hasPendingGlobal && (
+              <span
+                className="drawer-pending-dot"
+                title="Pending chat changes affect sliders"
+              />
             )}
           </button>
-          {onCollapse && (
-            <button
-              type="button"
-              className="icon-btn"
-              title="Collapse panel"
-              aria-label="Collapse Preferences & weights panel"
-              onClick={onCollapse}
-            >
-              <ChevronRight size={15} />
-            </button>
-          )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "chat"}
+            className={`drawer-mode-tab ${
+              activeTab === "chat" ? "is-active" : ""
+            }`}
+            onClick={() => setActiveTab("chat")}
+          >
+            <MessageSquare size={14} />
+            <span>Chat</span>
+            <span className="drawer-chat-badge">AI</span>
+          </button>
         </div>
       </div>
 
-      <div className="drawer-scroll-body">
-        {customJsonActive && (
-          <div className="custom-json-badge" style={{ marginBottom: 12 }}>
-            <Code2 size={12} />
-            <span>Custom JSON active</span>
-          </div>
-        )}
+      {/* Keep Chat mounted while switching tabs so conversation history & pending patch persist */}
+      <div
+        style={{
+          display: activeTab === "chat" ? "flex" : "none",
+          flex: 1,
+          minHeight: 0,
+          flexDirection: "column",
+        }}
+      >
+        <ConstraintChat
+          workingRev={workingRev}
+          disabled={disabled}
+          onPendingPatchChange={setPendingPatch}
+          onChatApplied={onChatApplied}
+          onChatUndone={onChatUndone}
+          onSyncRequired={onSyncRequired}
+          onSwitchToSliders={() => setActiveTab("sliders")}
+          onExportCurrentPdf={onExportCurrentPdf}
+        />
+      </div>
 
-        {!schema ? (
-          <div className="drawer-empty">Loading rules...</div>
-        ) : advancedMode ? (
-          <div className="drawer-json-body">
-            <label className="field-label" htmlFor="soft-constraints-json">
-              soft_constraints &amp; optimizer JSON
-            </label>
-            <textarea
-              id="soft-constraints-json"
-              className={`json-editor-area ${jsonError ? "has-error" : ""}`}
-              value={rawJson}
-              onChange={(e) => handleRawJsonChange(e.target.value)}
-              spellCheck={false}
-              disabled={disabled}
-              rows={20}
-            />
-            {jsonError ? (
+      {activeTab === "sliders" && (
+        <>
+          <div className="drawer-scroll-body">
+            {!schema ? (
+              <div className="drawer-empty">Loading rules...</div>
+            ) : (
+              <div className="drawer-rules-list">
+                {ruleKeys.map((key) => {
+                  const cfg = rules[key];
+                  const meta = SOFT_CONSTRAINT_META[key];
+                  const tier = weightToTier(cfg.weight ?? 0);
+                  const pendingUpdate = pendingGlobal[key];
+                  const editableParams = Object.entries(
+                    cfg.params || {}
+                  ).filter(
+                    ([, val]) =>
+                      typeof val === "number" || typeof val === "boolean"
+                  );
+
+                  return (
+                    <div
+                      key={key}
+                      className={`rule-item ${cfg.enabled ? "" : "is-disabled"} ${
+                        pendingUpdate ? "is-pending" : ""
+                      }`}
+                    >
+                      <div className="rule-item-top">
+                        <label className="rule-toggle-label">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(cfg.enabled)}
+                            disabled={disabled}
+                            onChange={(e) =>
+                              updateRule(key, { enabled: e.target.checked })
+                            }
+                          />
+                          <span className="rule-title">
+                            {meta?.title || formatRuleTitle(key)}
+                          </span>
+                        </label>
+                        <span
+                          className="rule-tier-pill mono-num"
+                          title={`Underlying numeric weight: ${cfg.weight}`}
+                        >
+                          T{tier}/10 · w={cfg.weight}
+                        </span>
+                      </div>
+
+                      {pendingUpdate && (
+                        <span className="rule-pending-chip">
+                          Pending:
+                          {pendingUpdate.weight !== undefined
+                            ? ` w=${cfg.weight} → ${pendingUpdate.weight}`
+                            : ""}
+                          {pendingUpdate.enabled !== undefined &&
+                          pendingUpdate.enabled !== cfg.enabled
+                            ? pendingUpdate.enabled
+                              ? " (enable)"
+                              : " (disable)"
+                            : ""}
+                        </span>
+                      )}
+
+                      {meta?.description && (
+                        <p className="rule-desc">{meta.description}</p>
+                      )}
+
+                      {cfg.enabled && (
+                        <div className="rule-slider-row">
+                          <input
+                            type="range"
+                            min={1}
+                            max={10}
+                            step={1}
+                            value={tier}
+                            disabled={disabled}
+                            aria-label={`${formatRuleTitle(key)} priority tier`}
+                            onChange={(e) =>
+                              updateRule(key, {
+                                weight: tierToWeight(Number(e.target.value)),
+                              })
+                            }
+                            className="tier-slider"
+                          />
+                          <div className="tier-scale-labels mono-num">
+                            <span>1 (Low)</span>
+                            <span>10 (Strict)</span>
+                          </div>
+                        </div>
+                      )}
+
+                      {cfg.enabled && editableParams.length > 0 && (
+                        <div className="rule-params-grid">
+                          {editableParams.map(([pKey, pVal]) =>
+                            typeof pVal === "boolean" ? (
+                              <label
+                                key={pKey}
+                                className="inline-check rule-param-row"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={pVal}
+                                  disabled={disabled}
+                                  onChange={(e) =>
+                                    updateRuleParam(key, pKey, e.target.checked)
+                                  }
+                                />
+                                <span>{formatParamLabel(pKey)}</span>
+                              </label>
+                            ) : (
+                              <label key={pKey} className="rule-param-field">
+                                <span>{formatParamLabel(pKey)}</span>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  className="table-input mono-num rule-param-input"
+                                  value={pVal as number}
+                                  disabled={disabled}
+                                  onChange={(e) => {
+                                    const num = Number(e.target.value);
+                                    if (!Number.isNaN(num)) {
+                                      updateRuleParam(key, pKey, num);
+                                    }
+                                  }}
+                                />
+                              </label>
+                            )
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {resetError && (
               <div
                 className="inline-alert alert-clash"
                 role="alert"
-                style={{ marginTop: 8, marginBottom: 0 }}
+                style={{ marginTop: 12, marginBottom: 0 }}
               >
                 <AlertCircle size={14} />
-                <span>{jsonError}</span>
+                <span>{resetError}</span>
               </div>
-            ) : (
-              <p className="field-hint">
-                Valid JSON. Changes apply on next Generate Timetable run.
-              </p>
             )}
           </div>
-        ) : (
-          <div className="drawer-rules-list">
-            {ruleKeys.map((key) => {
-              const cfg = rules[key];
-              const meta = SOFT_CONSTRAINT_META[key];
-              const tier = weightToTier(cfg.weight ?? 0);
-              const editableParams = Object.entries(cfg.params || {}).filter(
-                ([, val]) => typeof val === "number" || typeof val === "boolean"
-              );
 
-              return (
-                <div
-                  key={key}
-                  className={`rule-item ${cfg.enabled ? "" : "is-disabled"}`}
-                >
-                  <div className="rule-item-top">
-                    <label className="rule-toggle-label">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(cfg.enabled)}
-                        disabled={disabled}
-                        onChange={(e) =>
-                          updateRule(key, { enabled: e.target.checked })
-                        }
-                      />
-                      <span className="rule-title">
-                        {meta?.title || formatRuleTitle(key)}
-                      </span>
-                    </label>
-                    <span
-                      className="rule-tier-pill mono-num"
-                      title={`Underlying numeric weight: ${cfg.weight}`}
-                    >
-                      T{tier}/10 · w={cfg.weight}
-                    </span>
-                  </div>
-
-                  {meta?.description && (
-                    <p className="rule-desc">{meta.description}</p>
-                  )}
-
-                  {cfg.enabled && (
-                    <div className="rule-slider-row">
-                      <input
-                        type="range"
-                        min={1}
-                        max={10}
-                        step={1}
-                        value={tier}
-                        disabled={disabled}
-                        aria-label={`${formatRuleTitle(key)} priority tier`}
-                        onChange={(e) =>
-                          updateRule(key, {
-                            weight: tierToWeight(Number(e.target.value)),
-                          })
-                        }
-                        className="tier-slider"
-                      />
-                      <div className="tier-scale-labels mono-num">
-                        <span>1 (Low)</span>
-                        <span>10 (Strict)</span>
-                      </div>
-                    </div>
-                  )}
-
-                  {cfg.enabled && editableParams.length > 0 && (
-                    <div className="rule-params-grid">
-                      {editableParams.map(([pKey, pVal]) =>
-                        typeof pVal === "boolean" ? (
-                          <label
-                            key={pKey}
-                            className="inline-check rule-param-row"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={pVal}
-                              disabled={disabled}
-                              onChange={(e) =>
-                                updateRuleParam(key, pKey, e.target.checked)
-                              }
-                            />
-                            <span>{formatParamLabel(pKey)}</span>
-                          </label>
-                        ) : (
-                          <label key={pKey} className="rule-param-field">
-                            <span>{formatParamLabel(pKey)}</span>
-                            <input
-                              type="number"
-                              step="any"
-                              className="table-input mono-num rule-param-input"
-                              value={pVal as number}
-                              disabled={disabled}
-                              onChange={(e) => {
-                                const num = Number(e.target.value);
-                                if (!Number.isNaN(num)) {
-                                  updateRuleParam(key, pKey, num);
-                                }
-                              }}
-                            />
-                          </label>
-                        )
-                      )}
-                    </div>
-                  )}
+          <div className="drawer-footer">
+            {!confirmReset ? (
+              <button
+                type="button"
+                className="btn btn-ghost btn-full"
+                disabled={disabled || resetting}
+                onClick={() => setConfirmReset(true)}
+              >
+                <RotateCcw size={14} />
+                <span>Reset to defaults</span>
+              </button>
+            ) : (
+              <div className="drawer-reset-confirm">
+                <span>Restore default weights?</span>
+                <div className="drawer-reset-btns">
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={resetting}
+                    onClick={handleConfirmReset}
+                  >
+                    {resetting ? "Resetting..." : "Confirm"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={resetting}
+                    onClick={() => setConfirmReset(false)}
+                  >
+                    Cancel
+                  </button>
                 </div>
-              );
-            })}
+              </div>
+            )}
           </div>
-        )}
-
-        {resetError && (
-          <div
-            className="inline-alert alert-clash"
-            role="alert"
-            style={{ marginTop: 12, marginBottom: 0 }}
-          >
-            <AlertCircle size={14} />
-            <span>{resetError}</span>
-          </div>
-        )}
-      </div>
-
-      <div className="drawer-footer">
-        {!confirmReset ? (
-          <button
-            type="button"
-            className="btn btn-ghost btn-full"
-            disabled={disabled || resetting}
-            onClick={() => setConfirmReset(true)}
-          >
-            <RotateCcw size={14} />
-            <span>Reset to defaults</span>
-          </button>
-        ) : (
-          <div className="drawer-reset-confirm">
-            <span>Restore default weights?</span>
-            <div className="drawer-reset-btns">
-              <button
-                type="button"
-                className="btn btn-danger btn-sm"
-                disabled={resetting}
-                onClick={handleConfirmReset}
-              >
-                {resetting ? "Resetting..." : "Confirm"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                disabled={resetting}
-                onClick={() => setConfirmReset(false)}
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+        </>
+      )}
     </aside>
   );
 };

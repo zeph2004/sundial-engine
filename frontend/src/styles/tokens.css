@@ -1,0 +1,124 @@
+/* ==========================================================================
+   Sundial v2.1 Design Tokens (BRAND_GUIDELINES.md)
+   Light header, Mist workspace, Yellow + White + Slate/Ink core with
+   cohesive supporting accents, smooth rounded scale, and subtle elevation.
+   ========================================================================== */
+:root {
+  /* Neutrals & Surfaces */
+  --sd-paper: #ffffff;
+  --sd-mist: #f6f7f9;
+  --sd-chalk: #f1f5f9;
+  --sd-rule: #e2e8f0;
+  --sd-border: #cbd5e1;
+  --sd-ink: #0f172a;
+  --sd-graphite: #475569;
+
+  /* Brand Primary (Yellow Family — never text on white) */
+  --sd-yellow: #ffd400;
+  --sd-yellow-hover: #e6be00;
+  --sd-yellow-border: #d9a700;
+  --sd-yellow-wash: #fff6cc;
+  --sd-ochre: #7a5c00;
+
+  /* Scoped Supporting Accents */
+  --sd-cobalt: #1d4ed8;
+  --sd-cobalt-wash: #eff6ff;
+  --sd-teal: #0f766e;
+  --sd-teal-wash: #f0fdfa;
+  --sd-violet: #6d28d9;
+  --sd-violet-wash: #f5f3ff;
+  --sd-clear: #047857;
+  --sd-clear-wash: #ecfdf5;
+  --sd-clash: #c81e1e;
+  --sd-clash-wash: #fef2f2;
+  --sd-caution: #7a5c00;
+  --sd-caution-wash: #fffbeb;
+
+  /* Legacy v2 semantic alias kept for compatibility */
+  --sd-lock: var(--sd-cobalt);
+  --sd-lock-wash: var(--sd-cobalt-wash);
+
+  /* Typography */
+  --sd-font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto,
+    sans-serif;
+  --sd-font-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  /* Rounded Corner Scale */
+  --sd-radius-xs: 6px;
+  --sd-radius-sm: 8px;
+  --sd-radius-md: 12px;
+  --sd-radius-lg: 16px;
+  --sd-radius-full: 9999px;
+  --sd-radius: var(--sd-radius-sm);
+
+  /* Borders & Restrained Elevation */
+  --sd-border-hairline: 1px solid var(--sd-rule);
+  --sd-border-control: 1px solid var(--sd-border);
+  --sd-border-ink: 1px solid var(--sd-ink);
+  --sd-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --sd-shadow-panel: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+
+/* Reusable Utility Primitives */
+.sd-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.sd-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 16px;
+  background: var(--sd-yellow);
+  color: var(--sd-ink);
+  border: 1px solid var(--sd-yellow-border);
+  border-radius: var(--sd-radius-md);
+  font-family: var(--sd-font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--sd-shadow-card);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.sd-btn-primary:hover:not(:disabled) {
+  background: var(--sd-yellow-hover);
+  border-color: var(--sd-ochre);
+}
+
+.sd-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 16px;
+  background: var(--sd-paper);
+  color: var(--sd-ink);
+  border: var(--sd-border-control);
+  border-radius: var(--sd-radius-md);
+  font-family: var(--sd-font-sans);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: var(--sd-shadow-card);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.sd-btn-secondary:hover:not(:disabled) {
+  background: var(--sd-chalk);
+  border-color: var(--sd-graphite);
+}
+
+/* High-Contrast Accessible Focus Ring */
+.sd-focus-ring:focus-visible,
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--sd-cobalt);
+  outline-offset: 2px;
+}

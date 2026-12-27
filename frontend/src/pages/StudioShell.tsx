@@ -10,12 +10,13 @@ import {
 import {
   getAdminMe,
   getPublicTimetable,
+  getRevisions,
   logoutAdmin,
   type Branding,
   type PublicSession,
   type PublicTimetableResponse,
 } from "../api/client";
-import { SundialMark } from "../components/SundialMark";
+import { BrandMark } from "../components/BrandMark";
 import { DataOnboarding } from "./DataOnboarding";
 import { InstitutionSettings } from "./InstitutionSettings";
 import { SolverStudio } from "./SolverStudio";
@@ -31,32 +32,47 @@ export const StudioShell: React.FC = () => {
   const [timetable, setTimetable] = useState<PublicTimetableResponse | null>(
     null
   );
+  const [workingRev, setWorkingRev] = useState<string | null>(null);
   const [branding, setBranding] = useState<Branding | null>(null);
   const [logoCacheKey, setLogoCacheKey] = useState<number>(() => Date.now());
   const [logoBroken, setLogoBroken] = useState(false);
 
-  const refreshTimetable = () => {
-    getPublicTimetable()
-      .then((tt) => {
-        setTimetable(tt);
-        setBranding(tt.branding);
-      })
-      .catch(() => {
-        // Keep existing timetable view on transient error
-      });
+  const refreshTimetable = async (revOverride?: string | null) => {
+    try {
+      let targetRev = revOverride;
+      if (targetRev === undefined) {
+        const revData = await getRevisions(1);
+        targetRev = revData.refs.working_rev;
+      }
+      if (targetRev !== undefined) {
+        setWorkingRev(targetRev);
+      }
+      const tt = await getPublicTimetable(targetRev || undefined);
+      setTimetable(tt);
+      setBranding(tt.branding);
+    } catch {
+      // Keep existing timetable view on transient error
+    }
   };
 
   useEffect(() => {
     let active = true;
     getAdminMe()
-      .then((res) => {
+      .then(async (res) => {
         if (!active) return;
         setAdminUser(res.admin.sub);
         setAuthChecked(true);
-        return getPublicTimetable();
-      })
-      .then((tt) => {
-        if (!active || !tt) return;
+        let latestRev: string | null = null;
+        try {
+          const revData = await getRevisions(1);
+          latestRev = revData.refs.working_rev;
+        } catch {
+          // Fall back to default published timetable if revisions endpoint is unavailable
+        }
+        if (!active) return;
+        setWorkingRev(latestRev);
+        const tt = await getPublicTimetable(latestRev || undefined);
+        if (!active) return;
         setTimetable(tt);
         setBranding(tt.branding);
       })
@@ -115,7 +131,7 @@ export const StudioShell: React.FC = () => {
           }`}
         >
           <div className="studio-brand">
-            <SundialMark size={24} />
+            <BrandMark variant="light" size={24} />
             <span className="studio-wordmark">sundial</span>
             <span className="studio-divider">/</span>
             {branding?.logo_url && !logoBroken && (
@@ -186,7 +202,9 @@ export const StudioShell: React.FC = () => {
         {activeTab === "timetable" && timetable && (
           <SolverStudio
             timetable={timetable}
+            workingRev={workingRev}
             onTimetableUpdated={handleTimetableUpdated}
+            onRefreshWorkspace={refreshTimetable}
             onOpenOnboarding={() => setActiveTab("onboarding")}
           />
         )}

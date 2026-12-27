@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Lock } from "lucide-react";
 import { ApiError, loginAdmin } from "../api/client";
-import { SundialMark } from "../components/SundialMark";
+import { BrandMark } from "../components/BrandMark";
 
 export const AdminLogin: React.FC = () => {
   const navigate = useNavigate();
@@ -37,7 +37,7 @@ export const AdminLogin: React.FC = () => {
     <div className="auth-shell">
       <div className="auth-card">
         <div className="auth-brand">
-          <SundialMark size={28} />
+          <BrandMark variant="light" size={28} />
           <div>
             <div className="auth-wordmark">sundial</div>
             <div className="auth-tagline">Time, worked out.</div>

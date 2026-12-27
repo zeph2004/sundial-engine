@@ -62,6 +62,22 @@ function mergeAdjacentDaySessions(
   return merged;
 }
 
+function getSessionTypeVariant(sessionType: string): "lecture" | "lab" | "tutorial" {
+  const norm = String(sessionType || "").trim().toLowerCase();
+  if (norm.includes("tutorial") || norm.includes("workshop") || norm.includes("seminar")) {
+    return "tutorial";
+  }
+  if (
+    norm.includes("lab") ||
+    norm.includes("practical") ||
+    norm.includes("studio") ||
+    norm.includes("field")
+  ) {
+    return "lab";
+  }
+  return "lecture";
+}
+
 const SHORT_DAY: Record<string, string> = {
   MONDAY: "Mon",
   TUESDAY: "Tue",
@@ -275,10 +291,13 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
         <span className="tt-grid-stream-tag">{streamLabel}</span>
         <span className="tt-grid-legend">
           <span className="tt-legend-item">
-            <span className="tt-swatch tt-swatch-ft" /> Full-Time
+            <span className="tt-swatch tt-swatch-lecture" /> Lecture
           </span>
           <span className="tt-legend-item">
-            <span className="tt-swatch tt-swatch-eve" /> Evening
+            <span className="tt-swatch tt-swatch-lab" /> Lab / Practical
+          </span>
+          <span className="tt-legend-item">
+            <span className="tt-swatch tt-swatch-tutorial" /> Tutorial / Workshop
           </span>
           <span className="tt-legend-item">
             <span className="tt-break-swatch" /> Break after P4 &amp; P6
@@ -384,8 +403,10 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                                 lens === "venue"
                                   ? s.cohorts.join(", ")
                                   : s.venue_name;
+                              const typeVariant = getSessionTypeVariant(s.session_type);
                               const cardClasses = [
                                 "tt-session-card",
+                                `tt-type-${typeVariant}`,
                                 s.is_evening_stream
                                   ? "tt-stream-eve"
                                   : "tt-stream-ft",
@@ -436,10 +457,11 @@ export const TimetableGrid: React.FC<TimetableGridProps> = ({
                                     <span className="tt-card-badges">
                                       {isPinned && (
                                         <span
-                                          className="tt-pin-icon"
-                                          title="Pinned session"
+                                          className="tt-pin-pill"
+                                          title={`Pinned session (${s.session_id})`}
                                         >
-                                          <Pin size={11} />
+                                          <Pin size={10} />
+                                          <span>{s.session_id}</span>
                                         </span>
                                       )}
                                       <span className="tt-type-badge">

@@ -57,6 +57,8 @@ export interface PublicTimetableResponse {
   branding: Branding;
   grid_config: GridConfig;
   has_timetable: boolean;
+  published_rev?: string | null;
+  revision_id?: string | null;
   generated_at: string | null;
   entities: {
     cohorts: EntityOption[];
@@ -165,6 +167,27 @@ export interface VenueRulesConfig {
   [key: string]: unknown;
 }
 
+export interface EntityRuleConfig {
+  id: string;
+  rule_type: "time_window_rule" | "venue_tag_rule" | "venue_exclusion_rule";
+  mode: "hard" | "soft";
+  enabled?: boolean;
+  target_type: "lecturer" | "cohort" | "venue" | "session";
+  target_id: string;
+  weight?: number;
+  effect?: "block" | "avoid" | "prefer";
+  days?: string[];
+  periods?: number[] | null;
+  tags?: string[];
+  match?: "all" | "any";
+  applies_to_session_types?: string[] | null;
+  venue_ids?: Array<string | number>;
+  campus_zones?: string[];
+  include_shared_sessions?: boolean;
+  reason?: string | null;
+  [key: string]: unknown;
+}
+
 export interface SchemaConfig {
   schema_version?: string;
   institution?: Record<string, unknown>;
@@ -176,6 +199,7 @@ export interface SchemaConfig {
   };
   venue_rules: VenueRulesConfig;
   soft_constraints?: Record<string, SoftConstraintRuleConfig>;
+  entity_rules?: EntityRuleConfig[];
   optimizer?: OptimizerConfig;
   session_chunking?: SessionChunkingConfig;
   [key: string]: unknown;
@@ -353,6 +377,167 @@ export interface PreflightValidationResponse {
   warnings: PreflightIssue[];
 }
 
+export interface RevisionRefs {
+  working_rev: string | null;
+  published_rev: string | null;
+  tags: Record<string, string>;
+  seq: number;
+}
+
+export interface RevisionManifest {
+  rev_id: string;
+  seq: number;
+  parent_rev_id: string | null;
+  restored_from: string | null;
+  timestamp: string;
+  action: string;
+  actor: string;
+  summary: string;
+  engine_version?: string;
+  schema_version?: string;
+  metrics?: Record<string, unknown>;
+  is_working?: boolean;
+  is_published?: boolean;
+  tags?: string[];
+}
+
+export interface RevisionsListResponse {
+  refs: RevisionRefs;
+  history: RevisionManifest[];
+}
+
+export interface DeltaNumber {
+  before: number | null;
+  after: number | null;
+  delta: number | null;
+}
+
+export interface RevisionDiff {
+  from_rev: string | null;
+  to_rev: string;
+  datasets_changed: string[];
+  config_diff: Record<string, unknown>;
+  pin_diff: Record<string, unknown>;
+  schedule_diff: {
+    moved_count: number;
+    added: unknown[];
+    removed: unknown[];
+    moved: unknown[];
+    truncated?: boolean;
+  };
+  scorecard_delta: {
+    total_penalty?: DeltaNumber;
+    saturday_theory?: DeltaNumber;
+    cohort_idle_gaps?: DeltaNumber;
+    hard_violations?: DeltaNumber;
+    entity_rules?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+  schema_changed: boolean;
+}
+
+export interface ChatGlobalSoftUpdate {
+  enabled?: boolean;
+  weight?: number;
+}
+
+export interface ChatProposedPatch {
+  global_soft_updates: Record<string, ChatGlobalSoftUpdate>;
+  entity_rules_upsert: EntityRuleConfig[];
+  entity_rules_remove: string[];
+  pin_hint?: Record<string, unknown> | null;
+}
+
+export interface ChatDiffPreview {
+  global_soft_constraints: Record<
+    string,
+    {
+      before: { enabled?: boolean; weight?: number };
+      after: { enabled?: boolean; weight?: number };
+    }
+  >;
+  entity_rules_added: EntityRuleConfig[];
+  entity_rules_modified: Array<{
+    id: string;
+    before: EntityRuleConfig;
+    after: EntityRuleConfig;
+  }>;
+  entity_rules_removed: EntityRuleConfig[];
+  hard_changed: boolean;
+}
+
+export interface ChatAmbiguityEntry {
+  status: string;
+  entity_type?: string;
+  query?: string;
+  candidates?: Array<{
+    canonical_id?: string;
+    display_name?: string;
+    [key: string]: unknown;
+  }>;
+  message?: string;
+}
+
+export interface ChatMissingTagEntry {
+  query?: string;
+  suggested_tags?: string[];
+  message?: string;
+}
+
+export interface ChatPreflightFinding {
+  code?: string;
+  rule_id?: string;
+  message?: string;
+  missing_tags?: string[];
+  blocked_session_types?: string[];
+  sample_session_ids?: string[];
+  [key: string]: unknown;
+}
+
+export interface ChatInterpretResponse {
+  action:
+    | "update_soft_constraints"
+    | "add_or_update_entity_rule"
+    | "remove_entity_rule"
+    | "apply_hard_override"
+    | "clarify_hard_vs_soft"
+    | "pin_session"
+    | "explain_scorecard"
+    | "reject_unsupported";
+  assistant_reply: string;
+  proposed_patch: ChatProposedPatch;
+  raw_ops_summary: string[];
+  diff_preview: ChatDiffPreview;
+  needs_clarification: boolean;
+  clarification_question: string | null;
+  ambiguity_candidates: ChatAmbiguityEntry[];
+  missing_tag_metadata?: ChatMissingTagEntry[];
+  unsupported_requests: string[];
+  preflight_warnings: Array<string | ChatPreflightFinding>;
+  warnings?: string[];
+  validation_errors: string[];
+  can_apply: boolean;
+  working_rev: string | null;
+  provider_used: string;
+}
+
+export interface ChatApplyResponse {
+  revision: RevisionManifest;
+  schedule_summary: SolveKPIs;
+  scorecard: SolveScorecard;
+  diff: RevisionDiff;
+  debrief: string;
+  solver_path: "sa_warm_start" | "full_csp_sa";
+  elapsed_ms: number;
+  warnings?: string[];
+}
+
+export interface ChatUndoResponse {
+  restored_revision: RevisionManifest;
+  diff: RevisionDiff;
+  debrief: string;
+}
+
 export type LensType = "cohort" | "lecturer" | "venue";
 
 const TOKEN_KEY = "sundial_admin_token";
@@ -415,6 +600,12 @@ export async function apiFetch<T>(
       detail = data?.detail ?? data;
       if (typeof data?.detail === "string") {
         message = data.detail;
+      } else if (
+        data?.detail &&
+        typeof data.detail === "object" &&
+        typeof data.detail.message === "string"
+      ) {
+        message = data.detail.message;
       } else if (typeof data?.message === "string") {
         message = data.message;
       }
@@ -427,8 +618,70 @@ export async function apiFetch<T>(
   return (await res.json()) as T;
 }
 
-export async function getPublicTimetable(): Promise<PublicTimetableResponse> {
-  return apiFetch<PublicTimetableResponse>("/api/public/timetable");
+export async function getPublicTimetable(
+  rev?: string | null
+): Promise<PublicTimetableResponse> {
+  const qs = rev ? `?rev=${encodeURIComponent(rev)}` : "";
+  return apiFetch<PublicTimetableResponse>(`/api/public/timetable${qs}`);
+}
+
+export async function getRevisions(limit = 10): Promise<RevisionsListResponse> {
+  return apiFetch<RevisionsListResponse>(`/api/revisions?limit=${limit}`);
+}
+
+export async function chatInterpret(payload: {
+  message: string;
+  expected_working_rev?: string | null;
+}): Promise<ChatInterpretResponse> {
+  return apiFetch<ChatInterpretResponse>("/api/chat/interpret", {
+    method: "POST",
+    body: JSON.stringify({
+      message: payload.message,
+      ...(payload.expected_working_rev !== undefined
+        ? { expected_working_rev: payload.expected_working_rev }
+        : {}),
+    }),
+  });
+}
+
+export async function chatApply(payload: {
+  proposed_patch: ChatProposedPatch;
+  summary?: string | null;
+  expected_working_rev?: string | null;
+  max_iterations?: number;
+}): Promise<ChatApplyResponse> {
+  return apiFetch<ChatApplyResponse>("/api/chat/apply", {
+    method: "POST",
+    body: JSON.stringify({
+      proposed_patch: payload.proposed_patch,
+      ...(payload.summary !== undefined ? { summary: payload.summary } : {}),
+      ...(payload.expected_working_rev !== undefined
+        ? { expected_working_rev: payload.expected_working_rev }
+        : {}),
+      ...(payload.max_iterations !== undefined
+        ? { max_iterations: payload.max_iterations }
+        : {}),
+    }),
+  });
+}
+
+export async function chatUndo(payload?: {
+  target_rev_id?: string | null;
+  expected_working_rev?: string | null;
+  note?: string | null;
+}): Promise<ChatUndoResponse> {
+  return apiFetch<ChatUndoResponse>("/api/chat/undo", {
+    method: "POST",
+    body: JSON.stringify({
+      ...(payload?.target_rev_id !== undefined
+        ? { target_rev_id: payload.target_rev_id }
+        : {}),
+      ...(payload?.expected_working_rev !== undefined
+        ? { expected_working_rev: payload.expected_working_rev }
+        : {}),
+      ...(payload?.note !== undefined ? { note: payload.note } : {}),
+    }),
+  });
 }
 
 export async function loginAdmin(
@@ -635,8 +888,53 @@ export async function clearAllPins(): Promise<ClearPinsResponse> {
    Noticeboard PDF Export Endpoints (Sprint 6)
    ========================================================================== */
 
-export function getPublicPdfUrl(lens: LensType, entityId: string): string {
-  return `/api/public/export/pdf?lens=${encodeURIComponent(lens)}&id=${encodeURIComponent(entityId)}`;
+export function getPublicPdfUrl(
+  lens: LensType,
+  entityId: string,
+  rev?: string | null
+): string {
+  const base = `/api/public/export/pdf?lens=${encodeURIComponent(lens)}&id=${encodeURIComponent(entityId)}`;
+  return rev ? `${base}&rev=${encodeURIComponent(rev)}` : base;
+}
+
+export async function downloadSinglePdf(
+  lens: LensType,
+  entityId: string,
+  rev?: string | null
+): Promise<void> {
+  const token = getStoredToken();
+  const headers = new Headers();
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const res = await fetch(getPublicPdfUrl(lens, entityId, rev), {
+    method: "GET",
+    headers,
+  });
+
+  if (!res.ok) {
+    let message = `Could not export A4 PDF (${res.status})`;
+    try {
+      const data = await res.json();
+      if (typeof data?.detail === "string") {
+        message = data.detail;
+      }
+    } catch {
+      // ignore non-JSON body
+    }
+    throw new ApiError(res.status, message);
+  }
+
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${entityId}_timetable.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }
 
 export async function downloadMasterPdf(lens: LensType): Promise<void> {

@@ -18,11 +18,14 @@ import {
   ApiError,
   clearAllPins,
   downloadMasterPdf,
+  downloadSinglePdf,
   getPins,
   getSettings,
   pinSession,
   runSolve,
   unpinSession,
+  type ChatApplyResponse,
+  type ChatUndoResponse,
   type LensType,
   type PublicSession,
   type PublicTimetableResponse,
@@ -39,7 +42,9 @@ import {
 
 export interface SolverStudioProps {
   timetable: PublicTimetableResponse;
+  workingRev: string | null;
   onTimetableUpdated: (nextSessions: PublicSession[]) => void;
+  onRefreshWorkspace: (revOverride?: string | null) => Promise<void> | void;
   onOpenOnboarding: () => void;
 }
 
@@ -61,7 +66,9 @@ interface ActivePopover {
 
 export const SolverStudio: React.FC<SolverStudioProps> = ({
   timetable,
+  workingRev,
   onTimetableUpdated,
+  onRefreshWorkspace,
   onOpenOnboarding,
 }) => {
   const [lens, setLens] = useState<LensType>("cohort");
@@ -71,7 +78,6 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
 
   // Draft schema for right-hand Soft-Constraint Drawer
   const [draftSchema, setDraftSchema] = useState<SchemaConfig | null>(null);
-  const [jsonValid, setJsonValid] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(true);
 
   // Pins state
@@ -117,22 +123,54 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
     }
   }, [timetable.entities, lens, selectedId]);
 
+  const syncSettingsAndPins = async () => {
+    try {
+      const [settingsRes, pinsRes] = await Promise.all([
+        getSettings(),
+        getPins(),
+      ]);
+      setDraftSchema(settingsRes.schema_config);
+      setPinnedIds(new Set(Object.keys(pinsRes.pinned_assignments || {})));
+    } catch {
+      // Non-fatal: keep current state on transient error
+    }
+  };
+
   // Load schema_config and current pins on mount
   useEffect(() => {
-    let active = true;
-    Promise.all([getSettings(), getPins()])
-      .then(([settingsRes, pinsRes]) => {
-        if (!active) return;
-        setDraftSchema(settingsRes.schema_config);
-        setPinnedIds(new Set(Object.keys(pinsRes.pinned_assignments || {})));
-      })
-      .catch(() => {
-        // Non-fatal: user can still view timetable
-      });
-    return () => {
-      active = false;
-    };
+    void syncSettingsAndPins();
   }, []);
+
+  const handleSyncWorkspace = async (revOverride?: string | null) => {
+    await Promise.all([onRefreshWorkspace(revOverride), syncSettingsAndPins()]);
+  };
+
+  const handleChatApplied = async (res: ChatApplyResponse) => {
+    setSolveError(null);
+    setSolveResult((prev) => ({
+      status: "SOLVED",
+      generated_at: res.revision.timestamp,
+      solve_ms: res.elapsed_ms,
+      optimize_ms: 0,
+      hard_violations: res.schedule_summary.hard_violations,
+      kpis: res.schedule_summary,
+      scorecard: res.scorecard,
+      saturday_explanations: prev?.saturday_explanations ?? [],
+      pinned_count: pinnedIds.size,
+      timetable: timetable.sessions,
+    }));
+    await handleSyncWorkspace(res.revision.rev_id);
+  };
+
+  const handleChatUndone = async (res: ChatUndoResponse) => {
+    setSolveError(null);
+    await handleSyncWorkspace(res.restored_revision.rev_id);
+  };
+
+  const handleExportCurrentEntityPdf = async () => {
+    if (!selectedId) return;
+    await downloadSinglePdf(lens, selectedId, workingRev);
+  };
 
   // Close Master PDF dropdown on outside click
   useEffect(() => {
@@ -214,7 +252,6 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
   }, [timetable.sessions, lens, selectedId]);
 
   const handleGenerate = async () => {
-    if (!jsonValid) return;
     setSolving(true);
     setSolveError(null);
     setPopover(null);
@@ -319,6 +356,7 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
         });
       }
       setPopover(null);
+      void onRefreshWorkspace();
     } catch (err) {
       setPinError(
         err instanceof Error
@@ -336,6 +374,7 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
       await clearAllPins();
       setPinnedIds(new Set());
       setPopover(null);
+      void onRefreshWorkspace();
     } catch {
       // ignore transient error
     } finally {
@@ -484,7 +523,7 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={solving || !jsonValid}
+              disabled={solving}
               onClick={handleGenerate}
             >
               {solving ? (
@@ -564,8 +603,14 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
       {drawerOpen && (
         <ConstraintDrawer
           schema={draftSchema}
+          workingRev={workingRev}
           onSchemaChange={setDraftSchema}
-          onJsonValidityChange={setJsonValid}
+          onChatApplied={handleChatApplied}
+          onChatUndone={handleChatUndone}
+          onSyncRequired={() => handleSyncWorkspace()}
+          onExportCurrentPdf={
+            selectedId ? handleExportCurrentEntityPdf : undefined
+          }
           onCollapse={() => setDrawerOpen(false)}
           disabled={solving}
         />
