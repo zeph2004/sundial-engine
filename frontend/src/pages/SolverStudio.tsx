@@ -3,15 +3,18 @@ import {
   AlertCircle,
   ArrowRight,
   BarChart3,
-  CheckCircle2,
+  Building2,
   ChevronDown,
   FileDown,
+  GraduationCap,
+  History,
   Loader2,
   PanelRightClose,
   PanelRightOpen,
   Pin,
   PinOff,
   Play,
+  User,
   X,
 } from "lucide-react";
 import {
@@ -43,8 +46,13 @@ import {
 export interface SolverStudioProps {
   timetable: PublicTimetableResponse;
   workingRev: string | null;
+  publishedRev: string | null;
+  syncGeneration: number;
   onTimetableUpdated: (nextSessions: PublicSession[]) => void;
   onRefreshWorkspace: (revOverride?: string | null) => Promise<void> | void;
+  onRevisionConflict: (message?: string) => void;
+  onOpenHistory: () => void;
+  onPreviewContextChange?: (ctx: { lens: LensType; entityId: string } | null) => void;
   onOpenOnboarding: () => void;
 }
 
@@ -58,6 +66,12 @@ const SHORT_DAY: Record<string, string> = {
   SUNDAY: "Sunday",
 };
 
+const LENS_TABS: { key: LensType; label: string; icon: React.ReactNode }[] = [
+  { key: "cohort", label: "Cohort", icon: <GraduationCap size={15} /> },
+  { key: "lecturer", label: "Lecturer", icon: <User size={15} /> },
+  { key: "venue", label: "Venue", icon: <Building2 size={15} /> },
+];
+
 interface ActivePopover {
   session: MergedSession;
   x: number;
@@ -67,8 +81,13 @@ interface ActivePopover {
 export const SolverStudio: React.FC<SolverStudioProps> = ({
   timetable,
   workingRev,
+  publishedRev,
+  syncGeneration,
   onTimetableUpdated,
   onRefreshWorkspace,
+  onRevisionConflict,
+  onOpenHistory,
+  onPreviewContextChange,
   onOpenOnboarding,
 }) => {
   const [lens, setLens] = useState<LensType>("cohort");
@@ -123,6 +142,11 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
     }
   }, [timetable.entities, lens, selectedId]);
 
+  useEffect(() => {
+    if (!onPreviewContextChange) return;
+    onPreviewContextChange(selectedId ? { lens, entityId: selectedId } : null);
+  }, [lens, selectedId, onPreviewContextChange]);
+
   const syncSettingsAndPins = async () => {
     try {
       const [settingsRes, pinsRes] = await Promise.all([
@@ -136,10 +160,10 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
     }
   };
 
-  // Load schema_config and current pins on mount
+  // Load schema_config and current pins on mount and whenever Studio syncs
   useEffect(() => {
     void syncSettingsAndPins();
-  }, []);
+  }, [syncGeneration]);
 
   const handleSyncWorkspace = async (revOverride?: string | null) => {
     await Promise.all([onRefreshWorkspace(revOverride), syncSettingsAndPins()]);
@@ -192,7 +216,7 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
     setExportingLens(targetLens);
     setSolveError(null);
     try {
-      await downloadMasterPdf(targetLens);
+      await downloadMasterPdf(targetLens, workingRev);
     } catch (err) {
       setSolveError({
         message:
@@ -259,11 +283,14 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
       const res = await runSolve({
         schema_override: draftSchema,
         use_pins: true,
+        expected_working_rev: workingRev,
       });
       setSolveResult(res);
       onTimetableUpdated(res.timetable);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 400) {
+      if (err instanceof ApiError && err.status === 409) {
+        onRevisionConflict(err.message);
+      } else if (err instanceof ApiError && err.status === 400) {
         let msg = err.message;
         let isPreflight = false;
         const detail = err.detail as Record<string, unknown> | null;
@@ -327,9 +354,11 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
     setPinError(null);
     try {
       if (currentlyPinned) {
+        let revCursor = workingRev;
         for (const item of constituents) {
           if (pinnedIds.has(item.session_id)) {
-            await unpinSession(item.session_id);
+            await unpinSession(item.session_id, revCursor);
+            revCursor = null;
           }
         }
         setPinnedIds((prev) => {
@@ -340,12 +369,15 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
           return next;
         });
       } else {
+        let revCursor = workingRev;
         for (const item of constituents) {
           await pinSession(item.session_id, {
             day_idx: item.day_idx,
             start_period: item.start_period,
             venue_id: item.venue_id,
+            expected_working_rev: revCursor,
           });
+          revCursor = null;
         }
         setPinnedIds((prev) => {
           const next = new Set(prev);
@@ -358,11 +390,16 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
       setPopover(null);
       void onRefreshWorkspace();
     } catch (err) {
-      setPinError(
-        err instanceof Error
-          ? err.message
-          : "Could not update session pin."
-      );
+      if (err instanceof ApiError && err.status === 409) {
+        setPopover(null);
+        onRevisionConflict(err.message);
+      } else {
+        setPinError(
+          err instanceof Error
+            ? err.message
+            : "Could not update session pin."
+        );
+      }
     } finally {
       setPinBusy(false);
     }
@@ -371,18 +408,52 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
   const handleClearAllPins = async () => {
     setClearingPins(true);
     try {
-      await clearAllPins();
+      await clearAllPins(workingRev);
       setPinnedIds(new Set());
       setPopover(null);
       void onRefreshWorkspace();
-    } catch {
-      // ignore transient error
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        onRevisionConflict(err.message);
+      }
     } finally {
       setClearingPins(false);
     }
   };
 
   const pinnedCount = pinnedIds.size;
+  const isDraftRev = Boolean(workingRev && workingRev !== publishedRev);
+  const pdfModeLabel = isDraftRev ? "Draft" : "Published";
+  const revStatusState: "published" | "draft" | "unpublished" =
+    publishedRev && workingRev && workingRev === publishedRev
+      ? "published"
+      : publishedRev && workingRev && workingRev !== publishedRev
+        ? "draft"
+        : "unpublished";
+  const revStatusBadge =
+    revStatusState === "published"
+      ? `PUBLISHED · ${workingRev}`
+      : revStatusState === "draft"
+        ? `DRAFT · ${workingRev}`
+        : workingRev
+          ? `UNPUBLISHED · ${workingRev}`
+          : "NO REVISIONS";
+
+  const selectedEntity = useMemo(
+    () => entityOptions.find((e) => e.id === selectedId) ?? null,
+    [entityOptions, selectedId]
+  );
+
+  const entityTotalPeriods = useMemo(
+    () => filteredSessions.reduce((acc, s) => acc + s.duration_periods, 0),
+    [filteredSessions]
+  );
+
+  const entitySatCount = useMemo(
+    () => filteredSessions.filter((s) => s.day === "SATURDAY").length,
+    [filteredSessions]
+  );
+
   const totalSec = solveResult
     ? ((solveResult.solve_ms + solveResult.optimize_ms) / 1000).toFixed(2)
     : null;
@@ -393,24 +464,27 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
         {/* Studio Toolbar */}
         <div className="solver-toolbar">
           <div className="solver-toolbar-left">
-            <div className="lens-tabs">
-              {(["cohort", "lecturer", "venue"] as LensType[]).map((l) => (
+            <div className="lens-tabs" role="tablist" aria-label="View by">
+              {LENS_TABS.map((tab) => (
                 <button
-                  key={l}
+                  key={tab.key}
                   type="button"
-                  className={`lens-tab ${lens === l ? "is-active" : ""}`}
+                  role="tab"
+                  aria-selected={lens === tab.key}
+                  className={`lens-tab ${lens === tab.key ? "is-active" : ""}`}
                   onClick={() => {
-                    setLens(l);
+                    setLens(tab.key);
                     const nextList =
-                      l === "cohort"
+                      tab.key === "cohort"
                         ? timetable.entities.cohorts
-                        : l === "lecturer"
+                        : tab.key === "lecturer"
                           ? timetable.entities.lecturers
                           : timetable.entities.venues;
                     setSelectedId(nextList[0]?.id ?? "");
                   }}
                 >
-                  {l.charAt(0).toUpperCase() + l.slice(1)}
+                  {tab.icon}
+                  <span>{tab.label}</span>
                 </button>
               ))}
             </div>
@@ -425,22 +499,6 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
           </div>
 
           <div className="solver-toolbar-right">
-            <div
-              className={`status-pill ${
-                solveResult && solveResult.hard_violations > 0
-                  ? "status-pill-clash"
-                  : "status-pill-clear"
-              }`}
-              role="status"
-            >
-              <CheckCircle2 size={14} />
-              <span className="mono-num">
-                {solveResult
-                  ? `${solveResult.hard_violations} Clashes · ${solveResult.kpis.saturday_free_cohorts_pct.toFixed(1)}% Sat-Free · ${totalSec}s`
-                  : `0 Clashes · ${timetable.sessions.length.toLocaleString()} sessions`}
-              </span>
-            </div>
-
             <button
               type="button"
               className="btn btn-secondary"
@@ -464,7 +522,7 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
                 onClick={handleClearAllPins}
               >
                 <PinOff size={14} />
-                <span>Clear all pins ({pinnedCount})</span>
+                <span>Clear pins ({pinnedCount})</span>
               </button>
             )}
 
@@ -485,13 +543,26 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
                 ) : (
                   <>
                     <FileDown size={15} />
-                    <span>Master PDF</span>
+                    <span>Export A4 PDF ({pdfModeLabel})</span>
                     <ChevronDown size={13} />
                   </>
                 )}
               </button>
               {pdfMenuOpen && (
                 <div className="pdf-dropdown-menu" role="menu">
+                  {selectedId && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="pdf-dropdown-item"
+                      onClick={() => {
+                        setPdfMenuOpen(false);
+                        void handleExportCurrentEntityPdf();
+                      }}
+                    >
+                      Current {lens} ({pdfModeLabel} A4 PDF)
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"
@@ -519,6 +590,20 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
                 </div>
               )}
             </div>
+
+            <button
+              type="button"
+              className={`btn btn-secondary history-trigger-btn rev-pill-${revStatusState}`}
+              onClick={onOpenHistory}
+              title="View revision history, diffs, checkpoints, and publish"
+            >
+              <History size={15} />
+              <span>History</span>
+              <span className="history-btn-status mono-num">
+                <span className="rev-status-dot" aria-hidden="true" />
+                {revStatusBadge}
+              </span>
+            </button>
 
             <button
               type="button"
@@ -582,10 +667,40 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
           </div>
         )}
 
-        <div className="solver-grid-hint">
-          Click any session block on the timetable to pin or unpin it in its
-          current slot.
-        </div>
+        {/* Entity Summary Strip (mirrors PublicLookup info position above the grid) */}
+        <section className="entity-strip solver-entity-strip">
+          <div className="entity-strip-title">
+            <h2>{selectedEntity ? selectedEntity.label : "Select an entry"}</h2>
+            <p className="solver-grid-hint">
+              Click any session block on the timetable to pin or unpin it in its
+              current slot.
+            </p>
+          </div>
+          <div className="entity-strip-metrics" role="status">
+            <span
+              className={`metric-pill ${
+                solveResult && solveResult.hard_violations > 0
+                  ? "metric-clash"
+                  : "metric-clear"
+              }`}
+            >
+              {solveResult ? `${solveResult.hard_violations} clashes` : "0 clashes"}
+            </span>
+            <span className="metric-pill">
+              {filteredSessions.length} sessions · {entityTotalPeriods} periods
+            </span>
+            <span className="metric-pill">
+              {solveResult
+                ? `${solveResult.kpis.saturday_free_cohorts_pct.toFixed(1)}% Sat-Free · ${totalSec}s`
+                : `${timetable.sessions.length.toLocaleString()} total sessions`}
+            </span>
+            {entitySatCount > 0 && (
+              <span className="metric-pill metric-caution">
+                {entitySatCount} Saturday
+              </span>
+            )}
+          </div>
+        </section>
 
         <div className="solver-grid-frame">
           <TimetableGrid
@@ -604,10 +719,12 @@ export const SolverStudio: React.FC<SolverStudioProps> = ({
         <ConstraintDrawer
           schema={draftSchema}
           workingRev={workingRev}
+          syncGeneration={syncGeneration}
           onSchemaChange={setDraftSchema}
           onChatApplied={handleChatApplied}
           onChatUndone={handleChatUndone}
           onSyncRequired={() => handleSyncWorkspace()}
+          onRevisionConflict={onRevisionConflict}
           onExportCurrentPdf={
             selectedId ? handleExportCurrentEntityPdf : undefined
           }

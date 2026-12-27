@@ -1,12 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
-  <circle cx="32" cy="32" r="27" fill="#FFFFFF" stroke="#000000" stroke-width="4" />
-  <polygon points="32,32 32,57 53,45" fill="#CCCCCC" stroke="#000000" stroke-width="2" />
-  <line x1="35" y1="40" x2="41" y2="34" stroke="#000000" stroke-width="1.5" />
-  <line x1="33" y1="48" x2="46" y2="38" stroke="#000000" stroke-width="1.5" />
-  <line x1="36" y1="53" x2="50" y2="43" stroke="#000000" stroke-width="1.5" />
-  <line x1="32" y1="9" x2="32" y2="14" stroke="#000000" stroke-width="3" />
-  <line x1="55" y1="32" x2="50" y2="32" stroke="#000000" stroke-width="3" />
-  <line x1="9" y1="32" x2="14" y2="32" stroke="#000000" stroke-width="3" />
-  <rect x="29" y="13" width="6" height="22" fill="#000000" />
-  <circle cx="32" cy="32" r="3" fill="#000000" />
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40" fill="none">
+  <title>Sundial Mark (Print)</title>
+  <rect x="0" y="0" width="40" height="40" rx="10" fill="#000000"/>
+  <circle cx="22" cy="20" r="16" fill="#FFFFFF"/>
+  <circle cx="26" cy="20" r="10" fill="#FFD400" stroke="#000000" stroke-width="1.2"/>
 </svg>

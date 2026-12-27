@@ -48,8 +48,11 @@ type SaturdayPolicy = "fallback" | "half_day" | "weekdays_only";
 export interface InstitutionSettingsProps {
   initialPeriods?: PeriodSlot[];
   logoCacheKey: number;
+  workingRev?: string | null;
+  syncGeneration?: number;
   onBrandingUpdated: (branding: Branding, nextLogoCacheKey: number) => void;
   onSchemaUpdated?: () => void;
+  onRevisionConflict?: (message?: string) => void;
 }
 
 function addMinutesToHHMM(hhmm: string, minutes: number): string {
@@ -141,8 +144,11 @@ function deriveSaturdayPolicy(schema: SchemaConfig): {
 export const InstitutionSettings: React.FC<InstitutionSettingsProps> = ({
   initialPeriods = [],
   logoCacheKey,
+  workingRev,
+  syncGeneration = 0,
   onBrandingUpdated,
   onSchemaUpdated,
+  onRevisionConflict,
 }) => {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -328,7 +334,7 @@ export const InstitutionSettings: React.FC<InstitutionSettingsProps> = ({
     return () => {
       active = false;
     };
-  }, []);
+  }, [syncGeneration]);
 
   const breakSet = useMemo(() => new Set(breakSlots), [breakSlots]);
 
@@ -668,14 +674,19 @@ export const InstitutionSettings: React.FC<InstitutionSettingsProps> = ({
 
     setSavingSchema(true);
     try {
-      const res = await updateSchema(nextSchema);
+      const res = await updateSchema(nextSchema, workingRev);
       hydrateFromSchema(res.schema_config);
       setSchemaSuccess(
         `Clock and stream rules saved (${res.schema_config.calendar_grid.active_days.length} active days, ${res.schema_config.calendar_grid.periods_per_day} periods/day).`
       );
       onSchemaUpdated?.();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 400) {
+      if (err instanceof ApiError && err.status === 409) {
+        onRevisionConflict?.(err.message);
+        setSchemaErrors([
+          "Another tab or session updated the draft revision. Reload to sync before saving.",
+        ]);
+      } else if (err instanceof ApiError && err.status === 400) {
         const parts = err.message
           .split(";")
           .map((s) => s.trim())

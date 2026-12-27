@@ -403,7 +403,7 @@ export interface RevisionManifest {
 
 export interface RevisionsListResponse {
   refs: RevisionRefs;
-  history: RevisionManifest[];
+  revisions: RevisionManifest[];
 }
 
 export interface DeltaNumber {
@@ -412,28 +412,93 @@ export interface DeltaNumber {
   delta: number | null;
 }
 
+export interface ScheduleMoveEntry {
+  session_id: string;
+  before: {
+    day: string;
+    start_period: number;
+    venue_id: number | string;
+  };
+  after: {
+    day: string;
+    start_period: number;
+    venue_id: number | string;
+  };
+}
+
+export interface EntityRuleScorecardDelta {
+  before_penalty: number;
+  after_penalty: number;
+  delta_penalty: number;
+  before_violations: number;
+  after_violations: number;
+}
+
+export interface RevisionConfigDiff {
+  global_soft_constraints?: Record<
+    string,
+    {
+      before?: { enabled?: boolean; weight?: number } | null;
+      after?: { enabled?: boolean; weight?: number } | null;
+    }
+  >;
+  entity_rules_added?: EntityRuleConfig[];
+  entity_rules_removed?: EntityRuleConfig[];
+  entity_rules_modified?: Array<{
+    id: string;
+    before: EntityRuleConfig;
+    after: EntityRuleConfig;
+  }>;
+  other_changes?: string[];
+}
+
+export interface RevisionPinDiff {
+  added?: Record<string, PinEntry>;
+  removed?: Record<string, PinEntry>;
+  modified?: Record<string, { before: PinEntry; after: PinEntry }>;
+}
+
 export interface RevisionDiff {
   from_rev: string | null;
   to_rev: string;
   datasets_changed: string[];
-  config_diff: Record<string, unknown>;
-  pin_diff: Record<string, unknown>;
+  config_diff: RevisionConfigDiff;
+  pin_diff: RevisionPinDiff;
   schedule_diff: {
     moved_count: number;
-    added: unknown[];
-    removed: unknown[];
-    moved: unknown[];
+    added: string[];
+    removed: string[];
+    moved: ScheduleMoveEntry[];
     truncated?: boolean;
   };
   scorecard_delta: {
     total_penalty?: DeltaNumber;
     saturday_theory?: DeltaNumber;
+    saturday_theory_penalty?: DeltaNumber;
     cohort_idle_gaps?: DeltaNumber;
+    cohort_idle_gaps_penalty?: DeltaNumber;
     hard_violations?: DeltaNumber;
-    entity_rules?: Record<string, unknown>;
+    entity_rules?: Record<string, EntityRuleScorecardDelta>;
     [key: string]: unknown;
   };
   schema_changed: boolean;
+}
+
+export interface CheckpointResponse {
+  status: string;
+  label: string;
+  revision: RevisionManifest;
+}
+
+export interface RestoreRevisionResponse {
+  status: string;
+  revision: RevisionManifest;
+}
+
+export interface PublishRevisionResponse {
+  status: string;
+  revision: RevisionManifest;
+  prune_summary?: Record<string, unknown>;
 }
 
 export interface ChatGlobalSoftUpdate {
@@ -625,8 +690,71 @@ export async function getPublicTimetable(
   return apiFetch<PublicTimetableResponse>(`/api/public/timetable${qs}`);
 }
 
-export async function getRevisions(limit = 10): Promise<RevisionsListResponse> {
+export async function getRevisions(limit = 50): Promise<RevisionsListResponse> {
   return apiFetch<RevisionsListResponse>(`/api/revisions?limit=${limit}`);
+}
+
+export async function getRevision(
+  revId: string,
+  includePayloads = false
+): Promise<RevisionManifest & { payloads?: Record<string, unknown> }> {
+  const qs = includePayloads ? "?include_payloads=true" : "";
+  return apiFetch(`/api/revisions/${encodeURIComponent(revId)}${qs}`);
+}
+
+export async function diffRevisions(
+  fromRev: string,
+  toRev: string
+): Promise<RevisionDiff> {
+  return apiFetch<RevisionDiff>(
+    `/api/revisions/diff?from=${encodeURIComponent(fromRev)}&to=${encodeURIComponent(toRev)}`
+  );
+}
+
+export async function createCheckpoint(
+  label: string,
+  revId?: string | null
+): Promise<CheckpointResponse> {
+  return apiFetch<CheckpointResponse>("/api/revisions/checkpoint", {
+    method: "POST",
+    body: JSON.stringify({
+      label,
+      ...(revId ? { rev_id: revId } : {}),
+    }),
+  });
+}
+
+export async function restoreRevision(
+  revId: string,
+  payload?: {
+    expected_working_rev?: string | null;
+    note?: string | null;
+  }
+): Promise<RestoreRevisionResponse> {
+  return apiFetch<RestoreRevisionResponse>(
+    `/api/revisions/${encodeURIComponent(revId)}/restore`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        ...(payload?.expected_working_rev !== undefined
+          ? { expected_working_rev: payload.expected_working_rev }
+          : {}),
+        ...(payload?.note !== undefined ? { note: payload.note } : {}),
+      }),
+    }
+  );
+}
+
+export async function publishRevision(
+  revId: string
+): Promise<PublishRevisionResponse> {
+  return apiFetch<PublishRevisionResponse>(
+    `/api/revisions/${encodeURIComponent(revId)}/publish`,
+    {
+      method: "POST",
+      body: JSON.stringify({ allow_violations: false }),
+    }
+  );
 }
 
 export async function chatInterpret(payload: {
@@ -727,11 +855,17 @@ export async function uploadLogo(file: File): Promise<LogoUploadResponse> {
 }
 
 export async function updateSchema(
-  schemaConfig: SchemaConfig
+  schemaConfig: SchemaConfig,
+  expectedWorkingRev?: string | null
 ): Promise<SchemaUpdateResponse> {
   return apiFetch<SchemaUpdateResponse>("/api/settings/schema", {
     method: "PUT",
-    body: JSON.stringify({ schema_config: schemaConfig }),
+    body: JSON.stringify({
+      schema_config: schemaConfig,
+      ...(expectedWorkingRev !== undefined
+        ? { expected_working_rev: expectedWorkingRev }
+        : {}),
+    }),
   });
 }
 
@@ -832,6 +966,7 @@ export async function runSolve(payload?: {
   use_pins?: boolean;
   run_optimizer?: boolean;
   max_iterations?: number;
+  expected_working_rev?: string | null;
 }): Promise<SolveResponse> {
   return apiFetch<SolveResponse>("/api/solve", {
     method: "POST",
@@ -841,6 +976,9 @@ export async function runSolve(payload?: {
       run_optimizer: payload?.run_optimizer ?? true,
       ...(payload?.max_iterations !== undefined
         ? { max_iterations: payload.max_iterations }
+        : {}),
+      ...(payload?.expected_working_rev !== undefined
+        ? { expected_working_rev: payload.expected_working_rev }
         : {}),
     }),
   });
@@ -852,7 +990,12 @@ export async function getPins(): Promise<PinsListResponse> {
 
 export async function pinSession(
   sessionId: string,
-  payload: { day_idx: number; start_period: number; venue_id: string | number }
+  payload: {
+    day_idx: number;
+    start_period: number;
+    venue_id: string | number;
+    expected_working_rev?: string | null;
+  }
 ): Promise<PinUpsertResponse> {
   return apiFetch<PinUpsertResponse>(
     `/api/pins/${encodeURIComponent(sessionId)}`,
@@ -862,24 +1005,36 @@ export async function pinSession(
         day: payload.day_idx,
         start_period: payload.start_period,
         venue_id: payload.venue_id,
+        ...(payload.expected_working_rev !== undefined
+          ? { expected_working_rev: payload.expected_working_rev }
+          : {}),
       }),
     }
   );
 }
 
 export async function unpinSession(
-  sessionId: string
+  sessionId: string,
+  expectedWorkingRev?: string | null
 ): Promise<PinDeleteResponse> {
+  const qs = expectedWorkingRev
+    ? `?expected_working_rev=${encodeURIComponent(expectedWorkingRev)}`
+    : "";
   return apiFetch<PinDeleteResponse>(
-    `/api/pins/${encodeURIComponent(sessionId)}`,
+    `/api/pins/${encodeURIComponent(sessionId)}${qs}`,
     {
       method: "DELETE",
     }
   );
 }
 
-export async function clearAllPins(): Promise<ClearPinsResponse> {
-  return apiFetch<ClearPinsResponse>("/api/pins", {
+export async function clearAllPins(
+  expectedWorkingRev?: string | null
+): Promise<ClearPinsResponse> {
+  const qs = expectedWorkingRev
+    ? `?expected_working_rev=${encodeURIComponent(expectedWorkingRev)}`
+    : "";
+  return apiFetch<ClearPinsResponse>(`/api/pins${qs}`, {
     method: "DELETE",
   });
 }
@@ -937,15 +1092,70 @@ export async function downloadSinglePdf(
   URL.revokeObjectURL(url);
 }
 
-export async function downloadMasterPdf(lens: LensType): Promise<void> {
+export async function previewRevisionPdf(
+  revId: string,
+  opts?: { lens?: LensType; entityId?: string }
+): Promise<void> {
   const token = getStoredToken();
   const headers = new Headers();
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
 
+  const useSingle = Boolean(opts?.lens && opts?.entityId);
+  const url = useSingle
+    ? getPublicPdfUrl(opts!.lens!, opts!.entityId!, revId)
+    : `/api/export/master-pdf?lens=${encodeURIComponent(opts?.lens || "cohort")}&rev=${encodeURIComponent(revId)}`;
+
+  const res = await fetch(url, {
+    method: "GET",
+    headers,
+  });
+
+  if (!res.ok) {
+    let message = `Could not preview PDF for ${revId} (${res.status})`;
+    try {
+      const data = await res.json();
+      if (typeof data?.detail === "string") {
+        message = data.detail;
+      } else if (typeof data?.detail?.message === "string") {
+        message = data.detail.message;
+      }
+    } catch {
+      // ignore non-JSON body
+    }
+    throw new ApiError(res.status, message);
+  }
+
+  const blob = await res.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  const opened = window.open(blobUrl, "_blank", "noopener,noreferrer");
+  if (!opened) {
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = useSingle
+      ? `${opts!.entityId}_${revId}.pdf`
+      : `timetable_${revId}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+}
+
+export async function downloadMasterPdf(
+  lens: LensType,
+  rev?: string | null
+): Promise<void> {
+  const token = getStoredToken();
+  const headers = new Headers();
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const revQs = rev ? `&rev=${encodeURIComponent(rev)}` : "";
   const res = await fetch(
-    `/api/export/master-pdf?lens=${encodeURIComponent(lens)}`,
+    `/api/export/master-pdf?lens=${encodeURIComponent(lens)}${revQs}`,
     {
       method: "GET",
       headers,
